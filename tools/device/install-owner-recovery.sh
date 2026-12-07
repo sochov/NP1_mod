@@ -15,6 +15,22 @@ stock_units() {
     done
 }
 
+stock_files() {
+    sha256sum /etc/passwd /etc/group "$UNITS/$ANCHOR"
+    PYTHONDONTWRITEBYTECODE=1 python3 - "$STAGE/tools" <<'PY'
+import hashlib
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from postboot import PICS_RT_BLOCK, transform
+
+for path in ('/etc/init.post_boot.sh', '/overlay/etc/init.post_boot.sh'):
+    with open(path, 'rb') as stream:
+        content = transform(stream.read().decode('utf-8'), 'remove', PICS_RT_BLOCK)
+    print('{}  {}'.format(hashlib.sha256(content.encode('utf-8')).hexdigest(), path))
+PY
+}
+
 rollback() {
     test -f "$BASE/recovery/owner-recovery-install" || return 1
     . "$STAGE/tools/update-lock.sh"
@@ -44,8 +60,8 @@ rollback() {
         fi
     done
     if test -f "$BASE/private/ota-policy/ledger.json" && test -x "$BASE/bin/ncc"; then
-        "$BASE/bin/ncc" --mode ota-guard --ota-action release || return 1
-        "$BASE/bin/ncc" --mode ota-policy --ota-action uninstall || return 1
+        sh "$STAGE/tools/ota-policy.sh" guard-release >/dev/null || return 1
+        sh "$STAGE/tools/ota-policy.sh" uninstall >/dev/null || return 1
     fi
     if test -f "$BASE/firewall-owned"; then sh "$BASE/tools/firewall.sh" remove || return 1; fi
     systemctl daemon-reload || return 1
@@ -96,11 +112,12 @@ chmod 0755 bin/ncc
 bin/ncc --mode self-test
 mkdir -p -m 0755 "${BASE%/*}"
 mkdir -m 0755 "$BASE"
-mkdir "$BASE/recovery" "$BASE/config" "$BASE/state" "$BASE/private" "$BASE/tools" "$BASE/units" "$BASE/recorder-hook"
+mkdir "$BASE/recovery" "$BASE/config" "$BASE/state" "$BASE/private" "$BASE/tools" "$BASE/units"
+mkdir -m 0755 "$BASE/recorder-hook"
 touch "$BASE/recovery/owner-recovery-install"
 trap 'result=$?; if test "$result" -ne 0; then (rollback) || echo "Owner install rollback failed" >&2; fi' 0
 stock_units > "$BASE/recovery/stock-before.txt"
-sha256sum /etc/init.post_boot.sh /overlay/etc/init.post_boot.sh /etc/passwd /etc/group "$UNITS/$ANCHOR" > "$BASE/recovery/stock-files.sha256"
+stock_files > "$BASE/recovery/stock-files.sha256"
 for directory in led apn wifi ap nas ota-policy uplink tailscale; do mkdir "$BASE/private/$directory"; done
 chmod 0700 "$BASE/private/tailscale"
 mkdir -m 0755 "$BASE/bin"
@@ -114,6 +131,7 @@ RECORDER_DROPIN=$RECORDER_DROPIN_DIR/90-ncc-recorder-hook.conf
 test ! -L "$RECORDER_DROPIN_DIR" && test ! -e "$RECORDER_DROPIN"
 cp experimental/libncc-driverec-hook.so "$BASE/recorder-hook/libncc-driverec-hook.so"
 chmod 0555 "$BASE/recorder-hook/libncc-driverec-hook.so"
+bin/ncc --mode recorder-defaults
 
 bin/ncc --mode setup --config-dir "$BASE/config"
 chown "$NCC_ID:$NCC_ID" "$BASE/config" "$BASE/config/"* "$BASE/state"
@@ -129,7 +147,7 @@ cp vpn/bin/tailscale vpn/bin/tailscaled "$BASE/vpn/"
 chmod 0755 "$BASE/vpn/tailscale" "$BASE/vpn/tailscaled"
 touch "$BASE/vpn-enabled"
 
-workers='broker firewall modem ap apn led led-autostart plate tailscale'
+workers='broker firewall ota-guard modem ap apn led led-autostart plate tailscale'
 if test -d experimental; then
     cp -R experimental "$BASE/experimental"
     chmod 0700 "$BASE/experimental"
@@ -186,9 +204,11 @@ mkdir -p -m 0755 /run/np1-control
 systemctl start $start_units
 systemctl is-active --quiet np1-control-firewall.service
 sh "$BASE/tools/ota-policy.sh" guard-check >/dev/null
-sh tools/verify.sh
+sh tools/update-install.sh --official
+sh tools/verify.sh --fresh
 stock_units > "$BASE/recovery/stock-after.txt"
 cmp "$BASE/recovery/stock-before.txt" "$BASE/recovery/stock-after.txt"
-sha256sum -c "$BASE/recovery/stock-files.sha256"
+stock_files > "$BASE/recovery/stock-files.after.sha256"
+cmp "$BASE/recovery/stock-files.sha256" "$BASE/recovery/stock-files.after.sha256"
 sync
 echo "Installed via owner recovery; baseline retained at $BASE/recovery"

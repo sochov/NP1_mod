@@ -14,9 +14,9 @@ rm -f /etc/systemd/system/app-@DriveRec.service.d/90-ncc-recorder-hook.conf
 rm -f "$BASE/recorder-hook/libncc-driverec-hook.so"
 rm -f "$BASE/experimental/ncc-recorder-injector"
 # Stop the uplink switcher first; it leaves the stock STA mode as it is (the owner can change it in the stock settings).
-systemctl stop np1-control-uplink.service || true
+systemctl stop np1-control-uplink-settings.path np1-control-uplink.service || true
 python3 "$(dirname "$0")/postboot.py" remove-uplink
-rm -f /etc/systemd/system/np1-control-uplink.service
+rm -f /etc/systemd/system/np1-control-uplink-settings.path /etc/systemd/system/np1-control-uplink.service
 # Stop the guard and remove its network layer before the flag, so neither is rebuilt.
 systemctl stop np1-control-ota-guard.service || true
 sh "$(dirname "$0")/ota-policy.sh" guard-release || true

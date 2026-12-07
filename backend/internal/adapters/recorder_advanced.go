@@ -258,6 +258,20 @@ func writeRecorderAdvanced(path string, settings RecorderAdvancedSettings, gener
 	return writeRecorderFile(path, data)
 }
 
+// InitializeRecorderDefaults saves the stock-equivalent encoder settings so
+// the capture workers can attach the live H.264 outputs on a fresh install.
+func InitializeRecorderDefaults() error {
+	return initializeRecorderDefaults(recorderHookConfig)
+}
+
+func initializeRecorderDefaults(path string) error {
+	_, _, configured, err := readRecorderAdvanced(path)
+	if err != nil || configured {
+		return err
+	}
+	return writeRecorderAdvanced(path, defaultRecorderAdvancedSettings(), 1)
+}
+
 func readRecorderApplied(path string) uint32 {
 	data, err := os.ReadFile(path)
 	if err != nil || len(data) != 16 || string(data[:8]) != "NCCAPL1\x00" || crc32.ChecksumIEEE(data[:12]) != binary.LittleEndian.Uint32(data[12:]) {

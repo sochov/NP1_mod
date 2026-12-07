@@ -1,6 +1,6 @@
 # NP1 Control Center の自動更新
 
-NP1CC 0.5.0から、GitHub Releasesで配布する署名済みの互換更新をNP1本体から取得できます。0.5.0では、最初にADBでNP1CCと更新サービスを導入します。
+NP1CCは、GitHub Releasesの署名済み互換更新を本体から確認できます。新規導入では更新サービスと公式のEd25519公開鍵を同時に登録します。
 
 ## 管理画面
 
@@ -19,17 +19,17 @@ NP1CC 0.5.0から、GitHub Releasesで配布する署名済みの互換更新を
 
 「Wi-Fiのみ」が既定です。リリース確認、名前解決、ダウンロードの接続先インターフェースをNP1のWi-Fi（`wlan0`）に固定します。Wi-Fiから接続できなければ待機表示になります。「Wi-Fi と 4G を許可」に切り替えると、NP1の通常の回線選択で接続します。純正ファームウェアの管理は別パネルの「純正ソフトウェアの更新抑止」にあります。 [管理画面の使い方](usage.md)
 
-## 初回導入
+## 新規導入と旧版への追加
 
-1. 所有者PCでビルドするか、信頼できる配布元の導入パッケージを `artifacts/ncc/` に展開します。 [既存の導入手順](installation.md)
-2. 既存の導入手順で0.5.0を配備し、稼働と録画を確認します。
-3. 配布者から信頼できる経路で取得したEd25519公開鍵を指定して、更新サービスを登録します。既定の配布元は公開リポジトリ `sochov/NP1_mod` です。別の公開リポジトリを所有者が選ぶ場合は `--update-repository OWNER/REPO` を指定します。
+[導入手順](installation.md) に従うと、配布元 `sochov/NP1_mod` の更新確認が初回から使えます。Wi-Fiが未接続の場合も導入でき、更新画面で接続待ちを確認できます。
+
+更新サービスが入っていない既設端末に追加する場合は、端末と同じ版の配備物を使い、配布者から信頼できる経路で取得した公開鍵を指定します。
 
 ```powershell
 python tools/deploy.py --serial SERIAL --action update-install --update-key-file PATH/np1cc-update-ed25519.pub
 ```
 
-導入スクリプトは、稼働中のNP1CCとビルド成果物が一致していることを確認し、`/overlay/owner-apps/np1-control/updates/` に公開鍵・設定・検証スクリプトを保管します。署名検証の設定は所有者がrootで管理します。更新サービスを導入するとUIに設定が表示されます。
+既設端末に初めて独自の配布元を登録する場合は `--update-repository OWNER/REPO` も指定できます。導入スクリプトは稼働中のNP1CCと配備物の一致を確認し、`/overlay/owner-apps/np1-control/updates/` に公開鍵・設定・検証スクリプトを保管します。既に登録された公開鍵と配布元は、通常の配備で置き換わりません。
 
 ## GitHub Releaseの登録
 
