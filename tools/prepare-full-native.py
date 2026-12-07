@@ -1,7 +1,7 @@
 """Build every private native component when owner-supplied material is present.
 
-Public/CI builds do not contain device-derived link material and remain usable for
-Web development.  Such a bundle is deliberately rejected by the device installer.
+Web development has separate build commands. Full device builds require
+device-derived link material and cannot reuse old outputs in its absence.
 """
 
 import pathlib
@@ -16,6 +16,7 @@ PRIVATE_INPUTS = (
     ROOT / "resources/native-sysroot/libc.so.6",
     ROOT / "resources/native-sysroot/libdl.so.2",
     ROOT / "resources/native-sysroot/libpthread.so.0",
+    ROOT / "resources/libAplLib.so",
     ROOT / "resources/stock-service-inventory/DriveRec",
 )
 BUILDERS = (
@@ -34,10 +35,10 @@ BUILDERS = (
 
 missing_inputs = [str(path.relative_to(ROOT)) for path in PRIVATE_INPUTS if not path.is_file()]
 if missing_inputs:
-    print("Private native material is unavailable; full device install will be disabled:")
+    print("Full device build requires the following private native inputs:", file=sys.stderr)
     for path in missing_inputs:
-        print(" -", path)
-    raise SystemExit(0)
+        print(" -", path, file=sys.stderr)
+    raise SystemExit(1)
 
 for builder in BUILDERS:
     subprocess.run([sys.executable, str(ROOT / "tools" / builder)], check=True)

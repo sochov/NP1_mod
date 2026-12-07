@@ -6,6 +6,20 @@ BASE=/overlay/owner-apps/np1-control
 UNITS=/etc/systemd/system
 STAGE=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 UPDATE=$BASE/updates
+OWNER_WANTS=$UNITS/np1-owner-recovery.service.wants
+case ${1:-} in
+    --official)
+        test "$#" = 1
+        IFS= read -r key < "$STAGE/tools/official-update.pub"
+        repository=sochov/NP1_mod
+        ;;
+    '')
+        test "$#" = 0
+        IFS= read -r key
+        IFS= read -r repository
+        ;;
+    *) exit 64 ;;
+esac
 test "$(id -u)" = 0
 test -f "$BASE/config/config.json" && test ! -L "$BASE"
 test -f "$UNITS/np1-control.service"
@@ -14,8 +28,6 @@ cd "$STAGE"
 sha256sum -c SHA256SUMS >/dev/null
 cmp bin/ncc "$BASE/bin/ncc" || { echo 'Deploy and verify this NCC build before installing the updater' >&2; exit 1; }
 chmod 0755 bin/ncc
-IFS= read -r key
-IFS= read -r repository
 printf '%s\n' "$repository" | grep -Eq '^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$'
 test ! -L "$UPDATE"
 mkdir -m 0700 -p "$UPDATE"
@@ -33,6 +45,12 @@ for file in public.key repository verify.sh; do
 done
 if test -f "$BASE/bin/ncc-updater"; then cp -p "$BASE/bin/ncc-updater" "$BACKUP/ncc-updater"; fi
 for unit in $SERVICES; do
+    if test -L "$OWNER_WANTS/$unit"; then
+        test "$(readlink "$OWNER_WANTS/$unit")" = "$UNITS/$unit"
+        touch "$BACKUP/$unit.owner-wants"
+    else
+        test ! -e "$OWNER_WANTS/$unit"
+    fi
     if test -f "$UNITS/$unit"; then
         cp -p "$UNITS/$unit" "$BACKUP/$unit"
         if systemctl is-enabled --quiet "$unit"; then touch "$BACKUP/$unit.enabled"; fi
@@ -52,6 +70,8 @@ finish() {
         if test -f "$BACKUP/ncc-updater"; then cp -p "$BACKUP/ncc-updater" "$BASE/bin/ncc-updater"; else rm -f "$BASE/bin/ncc-updater"; fi
         for unit in $SERVICES; do
             if test -f "$BACKUP/$unit"; then cp -p "$BACKUP/$unit" "$UNITS/$unit"; else rm -f "$UNITS/$unit"; fi
+            if test "$(readlink "$OWNER_WANTS/$unit" 2>/dev/null || true)" = "$UNITS/$unit" &&
+                test ! -f "$BACKUP/$unit.owner-wants"; then rm "$OWNER_WANTS/$unit"; fi
         done
         systemctl daemon-reload
         for unit in $SERVICES; do
@@ -79,8 +99,16 @@ for unit in $SERVICES; do
     chmod 0644 "$UNITS/$unit"
     cmp "systemd/$unit" "/overlay$UNITS/$unit"
 done
-systemctl daemon-reload
-systemctl enable $SERVICES
+if test -f "$BASE/recovery/owner-recovery-install"; then
+    test -d "$OWNER_WANTS" && test ! -L "$OWNER_WANTS"
+    for unit in $SERVICES; do
+        if test ! -L "$OWNER_WANTS/$unit"; then ln -s "$UNITS/$unit" "$OWNER_WANTS/$unit"; fi
+    done
+    systemctl daemon-reload
+else
+    systemctl daemon-reload
+    systemctl enable $SERVICES
+fi
 systemctl start np1-control-update.service
 for attempt in 1 2 3 4 5; do
     if test -S /run/np1-control-update/control.sock; then break; fi

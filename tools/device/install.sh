@@ -56,7 +56,7 @@ mkdir -m 0700 "$BACKUP"
 cp -p /etc/init.post_boot.sh "$BACKUP/init.post_boot.sh"
 cp -p /overlay/etc/init.post_boot.sh "$BACKUP/init.post_boot.upper.sh"
 sha256sum /etc/init.post_boot.sh > "$BACKUP/original.sha256"
-for unit in np1-control-uplink.service np1-control-ota-guard.service np1-control.service np1-control-broker.service np1-control-firewall.service np1-control-led.service np1-control-modem.service np1-control-native.service np1-control-ap.service np1-control-apn.service np1-control-plate.service; do
+for unit in np1-control-uplink.service np1-control-uplink-settings.path np1-control-ota-guard.service np1-control.service np1-control-broker.service np1-control-firewall.service np1-control-led.service np1-control-modem.service np1-control-native.service np1-control-ap.service np1-control-apn.service np1-control-plate.service; do
     if test -f "/etc/systemd/system/$unit"; then cp -p "/etc/systemd/system/$unit" "$BACKUP/$unit"; fi
 done
 if test -f "$BASE/bin/ncc"; then cp -p "$BASE/bin/ncc" "$BACKUP/ncc"; fi
@@ -115,6 +115,7 @@ if test -f experimental/ncc-native-wifi-sta-helper; then
     chmod 0600 "$BASE/experimental/ncc-native-wifi-sta-helper.new"
     mv -f "$BASE/experimental/ncc-native-wifi-sta-helper.new" "$BASE/experimental/ncc-native-wifi-sta-helper"
     cp systemd/np1-control-uplink.service /etc/systemd/system/np1-control-uplink.service
+    cp systemd/np1-control-uplink-settings.path /etc/systemd/system/np1-control-uplink-settings.path
 fi
 cp tools/ap-channel.py "$BASE/tools/ap-channel.py"
 python3 tools/postboot.py add-ap
@@ -128,6 +129,9 @@ fi
 cp experimental/libncc-driverec-hook.so "$RECORDER_LIBRARY.new"
 chmod 0555 "$RECORDER_LIBRARY.new"
 mv -f "$RECORDER_LIBRARY.new" "$RECORDER_LIBRARY"
+if test ! -f "$BACKUP/ncc"; then
+    bin/ncc --mode recorder-defaults
+fi
 # Runtime injection is performed only after stock recording is healthy.
 # Remove the legacy LD_PRELOAD drop-in, which runs too early in DriveRec.
 rm -f "$RECORDER_DROPIN"
@@ -221,7 +225,10 @@ mkdir -p -m 0755 /run/np1-control
 systemctl restart np1-control-firewall.service
 systemctl restart np1-control-ota-guard.service
 sh "$BASE/tools/ota-policy.sh" guard-check >/dev/null
-if test -f /etc/systemd/system/np1-control-uplink.service; then systemctl restart np1-control-uplink.service; fi
+if test -f /etc/systemd/system/np1-control-uplink-settings.path; then
+    systemctl restart np1-control-uplink-settings.path
+    if test -f "$BASE/private/uplink/settings.json"; then systemctl restart np1-control-uplink.service; fi
+fi
 systemctl restart np1-control-modem.service
 if test -f "$BASE/private/ap/autostart"; then systemctl restart np1-control-ap.service; fi
 if test -f /etc/systemd/system/np1-control-native.service; then systemctl restart np1-control-native.service; fi
@@ -234,8 +241,13 @@ if test -f /etc/systemd/system/np1-control-plate.service; then systemctl restart
 # left untouched here so their running service and authenticated state are not
 # needlessly cycled during an ordinary NP1CC update.  install-vpn remains the
 # explicit, idempotent migration path for installations created by older builds.
-if test ! -f "$BACKUP/ncc"; then sh tools/install-vpn.sh; fi
-sh tools/verify.sh
+if test ! -f "$BACKUP/ncc"; then
+    sh tools/install-vpn.sh
+    sh tools/update-install.sh --official
+    sh tools/verify.sh --fresh
+else
+    sh tools/verify.sh
+fi
 for unit in app-@Communication app-@DriveRec app-@ImageRecog app-@Voice qmmf-server NEventWatcherCom; do systemctl show "$unit.service" -p Id -p ActiveState -p SubState; done > "$BACKUP/stock-after.txt"
 cmp "$BACKUP/stock-before.txt" "$BACKUP/stock-after.txt"
 echo "Installed; recovery snapshot: $BACKUP"

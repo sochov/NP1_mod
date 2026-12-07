@@ -14,6 +14,12 @@ fi
 pics_rt_action=remove-pics-rt
 if grep -qxF '# BEGIN NP1_CONTROL_CENTER_PICS_RT_V1' "$BACKUP/init.post_boot.upper.sh"; then pics_rt_action=add-pics-rt; fi
 python3 "$(dirname "$0")/postboot.py" "$pics_rt_action"
+if test -f "$BACKUP/np1-control-uplink-settings.path"; then
+    cp -p "$BACKUP/np1-control-uplink-settings.path" /etc/systemd/system/np1-control-uplink-settings.path
+else
+    systemctl stop np1-control-uplink-settings.path || true
+    rm -f /etc/systemd/system/np1-control-uplink-settings.path
+fi
 if test ! -f "$BACKUP/np1-control-uplink.service"; then
     systemctl stop np1-control-uplink.service || true
     python3 "$(dirname "$0")/postboot.py" remove-uplink
@@ -81,6 +87,7 @@ else
     rm -f /etc/systemd/system/np1-control-modem.service
 fi
 systemctl daemon-reload
+if test -f "$BACKUP/np1-control-uplink-settings.path"; then systemctl start np1-control-uplink-settings.path; fi
 if test -f "$BACKUP/np1-control-ap.service"; then
     cp -p "$BACKUP/np1-control-ap.service" /etc/systemd/system/np1-control-ap.service
     systemctl daemon-reload

@@ -1,5 +1,7 @@
 #!/bin/sh
 set -eu
+case ${1:-} in ''|--fresh) ;; *) exit 64 ;; esac
+fresh=${1:-}
 systemctl is-active np1-control-broker.service np1-control.service
 systemctl is-active --quiet np1-control-ota-guard.service
 systemctl is-active --quiet np1-control-native.service
@@ -22,8 +24,17 @@ if test -f "$BASE/recovery/owner-recovery-install"; then
     ' /proc/"$PID"/status
 fi
 test -S /run/np1-control/broker.sock
-python3 - <<'PY'
+if test "$fresh" = --fresh; then
+    systemctl is-active --quiet np1-control-update.service
+    systemctl is-active --quiet np1-control-update-recover.service
+    systemctl is-active --quiet np1-control-tailscale.service
+    systemctl is-active --quiet np1-control-plate.service
+    systemctl is-active --quiet np1-control-uplink-settings.path
+    test -S /run/np1-control-update/control.sock
+fi
+python3 - "$fresh" <<'PY'
 import ssl
+import sys
 import time
 import urllib.request
 import urllib.error
@@ -36,6 +47,12 @@ with urllib.request.urlopen('https://127.0.0.1/', context=ctx, timeout=10) as re
     if b'NP1 Control Center' not in response.read():
         raise RuntimeError('UI shell missing')
 print('HTTP/HTTPS, password-free session and UI shell verified')
+if sys.argv[1] == '--fresh':
+    with urllib.request.urlopen('http://127.0.0.1/api/v1/system/np1cc-update', timeout=10) as response:
+        settings = b''.join(response.read(65537).split())
+    if b'"mode":"check"' not in settings or b'"allow4G":false' not in settings:
+        raise RuntimeError('NP1CC default update check is unavailable')
+    print('NP1CC update check is available in Wi-Fi-only mode')
 recorder = b''
 for _ in range(30):
     try:
@@ -47,6 +64,7 @@ for _ in range(30):
         configured = b'"configured":true' in recorder
         if (b'"available":true' in recorder and b'"hookLoaded":true' in recorder
                 and b'"restartRequired":false' in recorder
+                and (sys.argv[1] != '--fresh' or configured)
                 and (not configured or b'"applied":true' in recorder)):
             break
     except (OSError, ValueError, urllib.error.URLError):
@@ -82,6 +100,11 @@ if test -f "$BASE/recovery/owner-recovery-install"; then
         case "$unit" in np1-control-led.service|np1-control-uplink.service) continue ;; esac
         case " $wants " in *" $unit "*) ;; *) echo "Missing owner boot dependency: $unit" >&2; exit 1 ;; esac
     done
+    if test "$fresh" = --fresh; then
+        for unit in np1-control-update.service np1-control-update-recover.service; do
+            case " $wants " in *" $unit "*) ;; *) echo "Missing owner boot dependency: $unit" >&2; exit 1 ;; esac
+        done
+    fi
 else
     grep -q '^# BEGIN NP1_CONTROL_CENTER_V1$' /overlay/etc/init.post_boot.sh
 fi

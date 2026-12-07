@@ -70,6 +70,28 @@ func TestRecorderAdvancedDecodesLegacyReservedSegmentAsStockDefault(t *testing.T
 	}
 }
 
+func TestInitializeRecorderDefaultsPreservesExistingSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "recorder-hook", "config")
+	if err := initializeRecorderDefaults(path); err != nil {
+		t.Fatal(err)
+	}
+	settings, generation, configured, err := readRecorderAdvanced(path)
+	if err != nil || !configured || generation != 1 || settings != defaultRecorderAdvancedSettings() {
+		t.Fatalf("initial settings = %+v, generation=%d, configured=%t, error=%v", settings, generation, configured, err)
+	}
+	settings.SegmentSeconds = 90
+	if err := writeRecorderAdvanced(path, settings, 5); err != nil {
+		t.Fatal(err)
+	}
+	if err := initializeRecorderDefaults(path); err != nil {
+		t.Fatal(err)
+	}
+	got, generation, configured, err := readRecorderAdvanced(path)
+	if err != nil || !configured || generation != 5 || got != settings {
+		t.Fatalf("existing settings = %+v, generation=%d, configured=%t, error=%v", got, generation, configured, err)
+	}
+}
+
 func TestRecorderAdvancedHandlerRequiresGenerationAndRestartConfirmation(t *testing.T) {
 	stubRecorderAdvancedLock(t)
 	directory := t.TempDir()

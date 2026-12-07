@@ -15,6 +15,26 @@ class PostbootTests(unittest.TestCase):
         self.assertEqual(added, postboot.transform(added, 'add', postboot.PICS_RT_BLOCK))
         self.assertEqual(original, postboot.transform(added, 'remove', postboot.PICS_RT_BLOCK))
 
+    def test_early_pics_block_preserves_shebangless_owner_recovery_script(self):
+        original = '\n# NP1_OWNER_RECOVERY_SERVICE_V1\n/bin/true\n'
+        added = postboot.transform(original, 'add', postboot.PICS_RT_BLOCK)
+        self.assertEqual(added, postboot.PICS_RT_BLOCK + '\n' + original)
+        self.assertEqual(added, postboot.transform(added, 'add', postboot.PICS_RT_BLOCK))
+        self.assertEqual(original, postboot.transform(added, 'remove', postboot.PICS_RT_BLOCK))
+
+    def test_early_pics_block_rejects_unknown_shebangless_script(self):
+        with self.assertRaises(ValueError):
+            postboot.transform('\n# unknown fragment\n', 'add', postboot.PICS_RT_BLOCK)
+
+    def test_uplink_boot_block_migrates_to_the_settings_path(self):
+        original = '#!/bin/sh\n' + postboot.UPLINK_BLOCK_LEGACY + '\n'
+        updated = postboot.transform(original, 'add', postboot.UPLINK_BLOCK)
+        self.assertIn('restart np1-control-uplink-settings.path', updated)
+        self.assertIn('if test -f /etc/systemd/system/np1-control-uplink-settings.path', updated)
+        self.assertEqual(updated, postboot.transform(updated, 'add', postboot.UPLINK_BLOCK))
+        removed = postboot.transform(original, 'remove', postboot.UPLINK_BLOCK)
+        self.assertNotIn('NP1_CONTROL_CENTER_UPLINK', removed)
+
     def test_known_ap_block_migrates_without_touching_foreign_text(self):
         text='#!/bin/sh\necho vendor\n'+postboot.AP_BLOCK_LEGACY+'\n# OTHER_OWNER\n'
         after=postboot.transform(text,'add',postboot.AP_BLOCK)

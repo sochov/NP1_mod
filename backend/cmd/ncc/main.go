@@ -58,6 +58,11 @@ func main() {
 		*numberShareManagedConfig = numbershare.ManagedConfigPath(*numberShareStateDir)
 	}
 	switch *mode {
+	case "recorder-defaults":
+		if err := adapters.InitializeRecorderDefaults(); err != nil {
+			log.Fatal(err)
+		}
+		return
 	case "update-version":
 		fmt.Println(update.Version)
 		return
@@ -460,6 +465,7 @@ func main() {
 		log.Fatal("invalid mode")
 	}
 }
+
 // watchdog feeds systemd only while healthy reports no stalled worker, so
 // WatchdogSec restarts a service whose announcements stopped running.
 func watchdog(ctx context.Context, healthy func() error) {

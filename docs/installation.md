@@ -4,24 +4,27 @@
 
 - 所有するNP1へroot ADBで接続できること。root化の手順や純正ファームウェアは本リポジトリに含めません。
 - 対象はAArch64 Linux、systemd 239の環境です。ファームウェア202404231204で確認しています。
-- ホストにNode.js 24、Go 1.26以降、Python 3、ADB、Gitを用意します。通常ビルドにPythonの追加パッケージは必要ありません。
+- 配備にはPython 3、ADB、完全な導入用パッケージが必要です。ソースから完全な配備物をビルドする場合は、さらにNode.js 24、Go 1.26以降、Clang/LLD、`pyelftools`、対応端末のリンク用ファイルを用意します。
 - カメラ・録画・走行履歴には、読み取り可能なSDカードと関連する純正サービスが必要です。
 
 ## ビルドと配備
 
-```powershell
-git clone https://github.com/sochov/NP1_mod.git
-cd NP1_mod
-powershell -NoProfile -ExecutionPolicy Bypass -File tools/build.ps1
-adb devices
-adb -s SERIAL shell id
-python tools/deploy.py --serial SERIAL
-python tools/connect.py --serial SERIAL
-```
+既存のNP1_modフォルダーを開きます。[新規導入用リリースのZIP](https://github.com/sochov/NP1_mod/releases) を使う場合は配布のSHA-256を照合し、`bin`、`tools`、`systemd`、`SHA256SUMS` が `artifacts/ncc/` の直下に来るように展開します。導入用ZIPは `np1cc-install-*-linux-arm64.zip` です。
 
-`id`がrootであることを確認します。Goのパスを指定する場合は `tools/build.ps1 -Go PATH_TO_GO`、依存インストール済みの場合は `-SkipInstall` を使えます。Linux / macOSのビルドは `sh tools/build.sh` です。
+ソースからビルドする場合は `powershell -NoProfile -ExecutionPolicy Bypass -File tools/build.ps1` を実行します。Goのパスは `-Go PATH_TO_GO`、依存インストール済みの場合は `-SkipInstall` で指定できます。Linux / macOSのビルドは `sh tools/build.sh` です。
 
-既設の所有者用 `np1-owner-recovery.service` が起動時に `/etc` overlay を読み直す機体では、初回導入に `python tools/deploy.py --serial SERIAL --action install-owner-recovery` を使えます。この方式は同サービスの `Wants` に専用unitsを登録し、専用の数値 UID/GID でWebを実行します。既設の起動スクリプトとアカウントファイルは維持し、本体の自動更新は標準導入と同じく初回導入時に停止します。アンインストール時は導入前のOTA設定へ戻します。APとLEDの自動起動は所有者が各機能で設定した場合に有効になります。Wi-Fi / 4Gの回線切替は所有者が回線設定を初めて保存すると稼働します。この方式の復旧には `--action rollback-owner-recovery` を使用します。
+`adb devices -l` で対象を確認してから、`adb -s SERIAL shell id` で `uid=0(root)` を確認します。ADBサーバーを複数起動している場合は、NP1が見えるサーバーを調べ、同じシェルで `ADB_SERVER_SOCKET` を指定します。たとえばPowerShellで `$env:ADB_SERVER_SOCKET = 'tcp:127.0.0.1:5045'` を設定します。
+
+`adb -s SERIAL shell systemctl is-active np1-owner-recovery.service` で方式を選びます。
+
+| 方式 | 初回導入コマンド |
+| --- | --- |
+| `active` の既設所有者復旧サービスが `/etc` overlay を起動時に読み直す | `python tools/deploy.py --serial SERIAL --action install-owner-recovery` |
+| 標準導入 | `python tools/deploy.py --serial SERIAL` |
+
+所有者復旧方式では、同サービスの `Wants` に専用unitを登録し、専用の数値UID/GIDでWebを実行します。所有者の設定と既存の起動処理を保ち、Bluetoothの管理ブロックを追加します。取り消すときは `--action rollback-owner-recovery` を使います。標準導入の取り消しと再導入は [復旧手順](recovery.md) を参照してください。
+
+`NCC_EXIT_STATUS=0` を確認し、`python tools/connect.py --serial SERIAL` でWebを転送します。
 
 ビルドはフロントエンド、Goのテストと静的検査、Linux ARM64バイナリ、ナンバー認識のモデルと推論エンジン、Tailscale、ライセンス一覧、配備用manifestを生成します。Tailscaleは固定バージョンの公式AArch64配布物を取得し、公開SHA-256と照合してから成果物へ同梱します。成果物は `artifacts/ncc/` に置きます。配備はハッシュを確認し、変更前の復旧コピーを本体へ保存します。本体のNode.js常駐は不要ですが、導入・起動スクリプトは既存のPython 3を使用します。
 
@@ -39,7 +42,11 @@ python tools/connect.py --serial SERIAL
 
 常時テザリング用の専用APと、管理Webの起動処理を追加します。Wi-Fi / AP画面でSSID・認証・DHCPと実際の上流を確認してください。AP設定の変更時には無線接続が一時切断する場合があります。
 
-標準インストーラーでは本体の自動アップデートを初回導入時に無効化します。システムの設定画面から有効に戻せますが、対応する純正ABIが変わる可能性があるため非推奨です。走行ロガーは動作し、有効な測位データが得られた分を記録します。NASの自動バックアップはOFFです。
+初回導入でNP1CCの更新サービスを登録します。既定は **更新確認のみ・Wi-Fiのみ** で、管理画面の「システム › 設定・バックアップ › NP1 Control Center の更新」からすぐに確認できます。確認にはNP1のWi-FiからGitHubへ接続できることが必要です。 [NP1CCの自動更新](np1cc-auto-update.md)
+
+純正ファームウェアの自動アップデートは、対応する純正ABIを保つため初回導入で無効になります。システム画面で再有効化でき、アンインストール時は導入前の設定に戻ります。
+
+走行ロガーは有効な測位データを記録します。NAS自動バックアップ、AP・LEDの自動起動、NumberShareへの送信は所有者が各画面で設定します。Wi-Fi / 4Gの自動切替は回線設定を初めて保存すると始まります。
 
 ナンバー認識の認識サービス（`np1-control-plate.service`）、学習済みモデル、推論エンジンも導入します。ナンバー画面で記録を有効にするまで認識は動作しません。読み上げを使う場合は、システム › LED / 音声でVOICEVOX APIのキーを設定してください。詳細は [ナンバー認識と発話](plate-recognition.md) を参照してください。
 
@@ -53,9 +60,9 @@ python tools/connect.py --serial SERIAL
 
 通常の公開ソースだけでWeb / brokerをビルドできます。純正設定の変更や一部の純正サービス起動には、別途ビルドする専用ヘルパーが必要です。ヘルパーのソースは `tools/native/`、ビルド入口は `tools/build-native-*.py` と `tools/build-stock-start-helper.py` です。
 
-この追加ビルドにはClang / LLD、Node.js、pyelftoolsと、所有する対応端末のリンク用ファイルが必要です。必要なファイル名は各ビルドスクリプトに記載しています。取得したファイルは `resources/native-sysroot/` に置き、公開・再配布しないでください。材料が揃った所有者PCでは通常ビルドが全ネイティブヘルパー、録画フック、ランタイム注入器を自動生成して配備物へ取り込みます。新規導入はこれらがすべて揃った配備物だけを受け付け、欠落時は実機を変更する前に中止します。端末の純正ライブラリは実行時に照合し、未知のファームウェアには適用しません。
+完全な配備物のビルドには `resources/native-sysroot/` の `libc.so.6`、`libdl.so.2`、`libpthread.so.0`、`resources/libAplLib.so`、`resources/stock-service-inventory/DriveRec` が必要です。所有する対応端末から用意し、公開・再配布しないでください。材料が揃った環境では全ネイティブヘルパーと録画連携を自動ビルドします。材料が欠けている場合は一覧を表示して停止します。その場合は導入用リリースZIPを使用できます。実機の純正ライブラリも実行時に照合し、未知のファームウェアには適用しません。
 
-新規導入の完了判定には、H.264録画フックがDriveRecへ実際にロードされたこと、保存済み録画設定がある場合は同じ世代が適用済みであることのread-backを含みます。ファイルをコピーしただけの状態や、録画設定を利用できない部分導入は成功として扱いません。
+新規導入の完了判定には、Web、H.264録画フック、純正OTA抑止、更新確認API、Tailscale、認識サービス、回線設定の監視を含みます。録画設定が未保存の場合は純正相当の既定値を保存し、H.264ライブに必要な両カメラの出力を利用できるようにします。適用された設定の世代を照合します。配備後は前方・車内のH.264ライブ、録画一覧の最新MP4、更新画面の「更新を確認」を実機で確認してください。
 
 録画フックと注入器のSHA-256、およびフック内のread-backシンボル位置は、固定の生成済みバイナリを前提にしません。通常ビルドは先にローカルのClangで両者を生成し、そのビルドで得た3値を`-ldflags`で同じNP1CCバイナリへ埋め込みます。ビルド後はNP1CCのAArch64 ELFに3値が含まれることを検証します。このため対応するClangの世代が異なって生成物のハッシュが変わっても、同一ビルド内の組合せだけを許可できます。
 

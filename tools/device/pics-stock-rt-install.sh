@@ -67,7 +67,10 @@ case "${1:-plan}" in
         python3 "$tools/postboot.py" add-pics-rt
         for path in "$upper" "$live"; do
             sh -n "$path"
-            test "$(sed -n '2p' "$path")" = "$marker"
+            case "$(sed -n '1p' "$path")" in
+                '#!'*) test "$(sed -n '2p' "$path")" = "$marker" ;;
+                *) test "$(sed -n '1p' "$path")" = "$marker" ;;
+            esac
         done
         echo 'Stock Bluetooth boot helper installed and verified.'
         ;;

@@ -59,3 +59,9 @@ python tools/deploy.py --serial SERIAL --action uninstall
 OTAの見張り役を止め、更新処理の通信遮断チェーンと停止フラグの変更不可属性を外してから、専用unit（ナンバー認識の `np1-control-plate.service`、OTAの見張り役 `np1-control-ota-guard.service` を含む）、管理対象のpostbootブロック、専用firewall設定、導入時に作成したnccアカウントを撤去します。ナンバーの記録・画像・発話用の音声とVOICEVOX APIキーは所有者のデータとして `state/plate/` に残ります。不要な場合は手動で削除してください。OTA抑止は管理記録に基づいて戻します。所有者の設定・資格情報・Tailscale state・復旧コピーは残します。SD録画やNASの既存ファイルは削除しません。
 
 ホストから配備できない場合も、本体の `/overlay/owner-apps/np1-control/tools/` に復旧用スクリプトを保持します。rootシェルから `/bin/sh` で実行してください。
+
+## 初期状態での再導入
+
+所有者復旧方式は `--action rollback-owner-recovery` で専用サービスを止め、元の配備ディレクトリを `.removed-<UTC時刻>` に退避します。標準方式は `--action uninstall` 後も配備ディレクトリに所有者の設定を残すため、初回状態を再現する場合はroot ADBで退避先が未使用であることを確認し、`/overlay/owner-apps/np1-control` を同じ親ディレクトリの別名へ移します。どちらの方式でも録画と純正設定は引き続き使用できます。
+
+アンインストール前の録画フックが `DriveRec` にロードされている場合は、録画が次のファイルに切り替わったことを確認してから本体を再起動し、純正録画と前方画像の更新を確認します。その後、[導入手順](installation.md) の初回導入から進めてください。新しい設定を検証してから、必要な所有者設定だけを戻してください。

@@ -66,12 +66,21 @@ if test -f /overlay/owner-apps/np1-control/enabled; then
 fi
 # END NP1_CONTROL_CENTER_OTA_GUARD_V1'''
 
-UPLINK_BLOCK = '''# BEGIN NP1_CONTROL_CENTER_UPLINK_V1
+UPLINK_BLOCK_LEGACY = '''# BEGIN NP1_CONTROL_CENTER_UPLINK_V1
 if test -f /overlay/owner-apps/np1-control/enabled && test -f /overlay/owner-apps/np1-control/experimental/ncc-native-wifi-sta-helper; then
     systemctl daemon-reload
     systemctl restart np1-control-uplink.service || true
 fi
 # END NP1_CONTROL_CENTER_UPLINK_V1'''
+
+UPLINK_BLOCK = UPLINK_BLOCK_LEGACY.replace(
+    '    systemctl restart np1-control-uplink.service || true',
+    '    if test -f /etc/systemd/system/np1-control-uplink-settings.path; then\n'
+    '        systemctl restart np1-control-uplink-settings.path || true\n'
+    '    else\n'
+    '        systemctl restart np1-control-uplink.service || true\n'
+    '    fi',
+)
 
 PLATE_BLOCK = '''# BEGIN NP1_CONTROL_CENTER_PLATE_V1
 if test -f /overlay/owner-apps/np1-control/enabled && test -f /overlay/owner-apps/np1-control/plate/plate-engine; then
@@ -93,7 +102,8 @@ def transform(text, action, block=BLOCK):
     if begin in text:
         start = text.index(begin)
         finish = text.index(end, start) + len(end)
-        accepted=(block,AP_BLOCK_LEGACY) if block==AP_BLOCK else (block,)
+        accepted = {AP_BLOCK: (AP_BLOCK, AP_BLOCK_LEGACY),
+                    UPLINK_BLOCK: (UPLINK_BLOCK, UPLINK_BLOCK_LEGACY)}.get(block, (block,))
         if text[start:finish] not in accepted:
             raise ValueError('Existing owner block differs; refusing to overwrite')
         if block == PICS_RT_BLOCK and text[finish:finish+1] == '\n':
@@ -102,9 +112,11 @@ def transform(text, action, block=BLOCK):
     if action == 'add':
         if block == PICS_RT_BLOCK:
             shebang, newline, rest = text.partition('\n')
-            if not newline or not shebang.startswith('#!'):
-                raise ValueError('Missing post-boot interpreter line')
-            return shebang + newline + block + '\n' + rest
+            if newline and shebang.startswith('#!'):
+                return shebang + newline + block + '\n' + rest
+            if '# NP1_OWNER_RECOVERY_SERVICE_V1' in text.splitlines():
+                return block + '\n' + text
+            raise ValueError('Unknown post-boot format without an interpreter line')
         return text.rstrip('\n') + '\n\n' + block + '\n'
     if action == 'remove':
         return text
