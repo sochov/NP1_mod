@@ -40,6 +40,7 @@ NP1CCが未導入のNP1（ファームウェア202404231204、`np1-owner-recover
 - リンク用ファイルの本体での場所が文書になかった（`/usr/local/lib/libAplLib.so` と `/usr/local/bin/DriveRec`）。
 - 本体の `/etc/version` は `202409101042` を示すが、導入スクリプトが確認するのは `/etc/os-release` の `VERSION_ID`（202404231204）で、こちらは一致していた。
 - H.264ライブはWebRTCのUDPを使うため、ADB転送だけでは確認できない。
+- 配備後も本体の `/tmp/ncc-stage`（約340MB）が残る。本体の `/tmp` はRAM上のtmpfsのため、削除すると利用可能メモリが約726MBから約1062MBに戻った。`deploy.py` は次回の配備で再転送するので、削除しても問題はない。配備後に自動で削除するかどうかは未対応。
 
 ## 未確認・観測事項
 
