@@ -3,7 +3,7 @@
 ## 前提
 
 - 所有するNP1へroot ADBで接続できること。root化の手順や純正ファームウェアは本リポジトリに含めません。
-- 対象はAArch64 Linux、systemd 239の環境です。ファームウェア202404231204で確認しています。
+- 対象はAArch64 Linux、systemd 239の環境です。ファームウェア202404231204で確認しています。版は本体の `/etc/os-release` の `VERSION_ID` で確認します（`/etc/version` の値とは異なります）。
 - 配備にはPython 3、ADB、完全な導入用パッケージが必要です。ソースから完全な配備物をビルドする場合は、さらにNode.js 24、Go 1.26以降、Clang/LLD、`pyelftools`、対応端末のリンク用ファイルを用意します。
 - カメラ・録画・走行履歴には、読み取り可能なSDカードと関連する純正サービスが必要です。
 
@@ -11,7 +11,7 @@
 
 既存のNP1_modフォルダーを開きます。[新規導入用リリースのZIP](https://github.com/sochov/NP1_mod/releases) を使う場合は配布のSHA-256を照合し、`bin`、`tools`、`systemd`、`SHA256SUMS` が `artifacts/ncc/` の直下に来るように展開します。導入用ZIPは `np1cc-install-*-linux-arm64.zip` です。
 
-ソースからビルドする場合は `powershell -NoProfile -ExecutionPolicy Bypass -File tools/build.ps1` を実行します。Goのパスは `-Go PATH_TO_GO`、依存インストール済みの場合は `-SkipInstall` で指定できます。Linux / macOSのビルドは `sh tools/build.sh` です。
+ソースからビルドする場合は `powershell -NoProfile -ExecutionPolicy Bypass -File tools/build.ps1` を実行します。Goのパスは `-Go PATH_TO_GO`、依存インストール済みの場合は `-SkipInstall` で指定できます。Linux / macOSのビルドは `sh tools/build.sh` です。Linux / macOSでは、以下の `python` を `python3` に読み替えてください。配布元のパッケージのNode.jsやGoが要件より古い場合は、公式配布物を利用者のディレクトリへ展開して `PATH` の先頭に追加できます。
 
 `adb devices -l` で対象を確認してから、`adb -s SERIAL shell id` で `uid=0(root)` を確認します。ADBサーバーを複数起動している場合は、NP1が見えるサーバーを調べ、同じシェルで `ADB_SERVER_SOCKET` を指定します。たとえばPowerShellで `$env:ADB_SERVER_SOCKET = 'tcp:127.0.0.1:5045'` を設定します。
 
@@ -36,7 +36,7 @@
 | 管理LAN | `http://本体の管理IP/` / `https://本体の管理IP/` |
 | Tailscale登録後 | `http://本体のTailscale IP/` / `https://本体のTailscale IP/` |
 
-本体は標準ポート80 / 443を使います。ホストの同じポートが使用中なら、`python tools/connect.py --serial SERIAL --http-port 8080 --port 8443` のようにホスト側の転送先を指定できます。HTTPSは自己署名証明書のためブラウザーで警告される場合があります。`tools/connect.py` の指紋はADB経由で取得します。Webパスワードはなく、管理ネットワークへ接続できる端末が利用できます。
+本体は標準ポート80 / 443を使います。ホストの同じポートが使用中なら、`python tools/connect.py --serial SERIAL --http-port 8080 --port 8443` のようにホスト側の転送先を指定できます。Linuxの一般ユーザーは1024未満のポートを転送できないため、この指定が必要です。HTTPSは自己署名証明書のためブラウザーで警告される場合があります。`tools/connect.py` の指紋はADB経由で取得します。Webパスワードはなく、管理ネットワークへ接続できる端末が利用できます。
 
 ## 初期状態
 
@@ -60,9 +60,17 @@
 
 通常の公開ソースだけでWeb / brokerをビルドできます。純正設定の変更や一部の純正サービス起動には、別途ビルドする専用ヘルパーが必要です。ヘルパーのソースは `tools/native/`、ビルド入口は `tools/build-native-*.py` と `tools/build-stock-start-helper.py` です。
 
-完全な配備物のビルドには `resources/native-sysroot/` の `libc.so.6`、`libdl.so.2`、`libpthread.so.0`、`resources/libAplLib.so`、`resources/stock-service-inventory/DriveRec` が必要です。所有する対応端末から用意し、公開・再配布しないでください。材料が揃った環境では全ネイティブヘルパーと録画連携を自動ビルドします。材料が欠けている場合は一覧を表示して停止します。その場合は導入用リリースZIPを使用できます。実機の純正ライブラリも実行時に照合し、未知のファームウェアには適用しません。
+完全な配備物のビルドには `resources/native-sysroot/` の `libc.so.6`、`libdl.so.2`、`libpthread.so.0`、`resources/libAplLib.so`、`resources/stock-service-inventory/DriveRec` が必要です。所有する対応端末から用意し、公開・再配布しないでください。
 
-新規導入の完了判定には、Web、H.264録画フック、純正OTA抑止、更新確認API、Tailscale、認識サービス、回線設定の監視を含みます。録画設定が未保存の場合は純正相当の既定値を保存し、H.264ライブに必要な両カメラの出力を利用できるようにします。適用された設定の世代を照合します。配備後は前方・車内のH.264ライブ、録画一覧の最新MP4、更新画面の「更新を確認」を実機で確認してください。
+| 配置先 | 本体のファイル |
+| --- | --- |
+| `resources/native-sysroot/libc.so.6` / `libdl.so.2` / `libpthread.so.0` | `/lib/` の同名ファイル |
+| `resources/libAplLib.so` | `/usr/local/lib/libAplLib.so` |
+| `resources/stock-service-inventory/DriveRec` | `/usr/local/bin/DriveRec` |
+
+たとえば `adb -s SERIAL pull /usr/local/bin/DriveRec resources/stock-service-inventory/` のように取得します。材料が揃った環境では全ネイティブヘルパーと録画連携を自動ビルドします。材料が欠けている場合は一覧を表示して停止します。その場合は導入用リリースZIPを使用できます。実機の純正ライブラリも実行時に照合し、未知のファームウェアには適用しません。
+
+新規導入の完了判定には、Web、H.264録画フック、純正OTA抑止、更新確認API、Tailscale、認識サービス、回線設定の監視を含みます。録画設定が未保存の場合は純正相当の既定値を保存し、H.264ライブに必要な両カメラの出力を利用できるようにします。適用された設定の世代を照合します。配備後は前方・車内のH.264ライブ、録画一覧の最新MP4、更新画面の「更新を確認」を実機で確認してください。H.264ライブはWebRTCのUDPを使うため、ADB転送だけでは表示できません。本体のAP・管理LAN・Tailscaleのいずれかから開いて確認します。
 
 録画フックと注入器のSHA-256、およびフック内のread-backシンボル位置は、固定の生成済みバイナリを前提にしません。通常ビルドは先にローカルのClangで両者を生成し、そのビルドで得た3値を`-ldflags`で同じNP1CCバイナリへ埋め込みます。ビルド後はNP1CCのAArch64 ELFに3値が含まれることを検証します。このため対応するClangの世代が異なって生成物のハッシュが変わっても、同一ビルド内の組合せだけを許可できます。
 

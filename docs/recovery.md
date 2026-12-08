@@ -58,6 +58,8 @@ python tools/deploy.py --serial SERIAL --action uninstall
 
 OTAの見張り役を止め、更新処理の通信遮断チェーンと停止フラグの変更不可属性を外してから、専用unit（ナンバー認識の `np1-control-plate.service`、OTAの見張り役 `np1-control-ota-guard.service` を含む）、管理対象のpostbootブロック、専用firewall設定、導入時に作成したnccアカウントを撤去します。ナンバーの記録・画像・発話用の音声とVOICEVOX APIキーは所有者のデータとして `state/plate/` に残ります。不要な場合は手動で削除してください。OTA抑止は管理記録に基づいて戻します。所有者の設定・資格情報・Tailscale state・復旧コピーは残します。SD録画やNASの既存ファイルは削除しません。
 
+0.8.3以前では、初回導入が失敗した後の自動取り消しがOTAの管理記録を解除した時点で止まり、NP1CCのサービスが動いたまま残る場合がありました。その後の `--action uninstall` も `OTA_POLICY_UNMANAGED` で失敗します。この状態の端末では、修正後のビルドで `--action uninstall` を実行してください。解除済みの記録はそのまま残し、OTA設定は変更しません。
+
 ホストから配備できない場合も、本体の `/overlay/owner-apps/np1-control/tools/` に復旧用スクリプトを保持します。rootシェルから `/bin/sh` で実行してください。
 
 ## 初期状態での再導入
