@@ -194,6 +194,34 @@ func TestEnforceRespectsAnExplicitEnableAndForeignFlags(t *testing.T) {
 		t.Fatal("foreign flag changed")
 	}
 }
+func TestUninstallAfterRollbackIsANoOp(t *testing.T) {
+	s := fixture(t)
+	if _, e := s.run("install", "", false); e != nil {
+		t.Fatal(e)
+	}
+	v, e := s.run("rollback", "", false)
+	if e != nil || v.Disabled || v.Managed {
+		t.Fatalf("rollback: %+v %v", v, e)
+	}
+	for _, action := range []string{"uninstall", "rollback"} {
+		v, e = s.run(action, "", false)
+		if e != nil || v.Disabled || v.Managed {
+			t.Fatalf("%s after rollback: %+v %v", action, v, e)
+		}
+	}
+	if _, e = os.Stat(s.flag); !os.IsNotExist(e) {
+		t.Fatal("original absence not kept")
+	}
+	if _, e = s.run("enable", "", false); !errors.Is(e, ErrUnmanaged) {
+		t.Fatalf("released ledger must stay unmanaged for owner actions: %v", e)
+	}
+	if e = os.Remove(s.state); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.run("uninstall", "", false); !errors.Is(e, ErrUnmanaged) {
+		t.Fatalf("missing ledger: %v", e)
+	}
+}
 func TestEnforceOnUnmanagedOrUnknownFirmwareChangesNothing(t *testing.T) {
 	s, _ := protectedFixture(t)
 	if _, e := s.run("enforce", "", false); !errors.Is(e, ErrUnmanaged) {

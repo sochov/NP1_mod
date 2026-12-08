@@ -562,7 +562,12 @@ func restartDriveRecForRecorderHook(ctx context.Context) error {
 	cmd.Env = []string{"PATH=/usr/bin:/bin"}
 	output, runErr := cmd.CombinedOutput()
 	if runErr != nil {
-		return fmt.Errorf("recorder runtime injection failed: %w", runErr)
+		// The injector prints one short "error=..." line; keep it for diagnosis.
+		detail := strings.TrimSpace(string(output))
+		if len(detail) > 256 {
+			detail = detail[:256]
+		}
+		return fmt.Errorf("recorder runtime injection failed: %w: %q", runErr, detail)
 	}
 	if string(output) != "injected=1\nreapply=scheduled\nregisters=restored\nstack=restored\n" {
 		return errors.New("recorder runtime injection restoration was not confirmed")
