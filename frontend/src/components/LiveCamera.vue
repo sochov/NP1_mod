@@ -60,7 +60,9 @@ async function h264Loop(g:number){
    width.value=answer.width||1920;height.value=answer.height||1080;fps.value=answer.fps||0
    await connection.setRemoteDescription({type:answer.type,sdp:answer.sdp})
    await ended;clearTimeout(disconnectTimer)
-   }catch(e){if(g!==generation||(e instanceof DOMException&&e.name==='AbortError'))return}
+   }catch(e){if(g!==generation||(e instanceof DOMException&&e.name==='AbortError'))return
+    // The server forgot this session (NP1CC restarted or it expired): start a new one, as JPEG does.
+    if(e instanceof Error&&e.message.startsWith('403:')){const expired=session;session='';await release(expired);if(!await createSession(g))return}}
    finally{if(peer){peer.close();peer=undefined}abort.abort()}
   if(active.value&&g===generation){status.value='waiting';await pause(500,g)}
  }

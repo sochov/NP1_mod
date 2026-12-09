@@ -78,12 +78,16 @@ func cameraAVCCToAnnexB(data []byte) ([]byte, error) {
 	return result, nil
 }
 
-func closeCameraWebRTCPeer(id string) {
+func takeCameraWebRTCPeer(id string) *cameraWebRTCPeer {
 	cameraWebRTCPeers.Lock()
+	defer cameraWebRTCPeers.Unlock()
 	peer := cameraWebRTCPeers.items[id]
 	delete(cameraWebRTCPeers.items, id)
-	cameraWebRTCPeers.Unlock()
-	stopCameraWebRTCPeer(peer)
+	return peer
+}
+
+func closeCameraWebRTCPeer(id string) {
+	stopCameraWebRTCPeer(takeCameraWebRTCPeer(id))
 }
 
 func cameraWebRTCStream(ctx context.Context, hub *cameraEncoderHub, track *webrtc.TrackLocalStaticSample, duration time.Duration) {
@@ -120,7 +124,12 @@ func cameraWebRTCStream(ctx context.Context, hub *cameraEncoderHub, track *webrt
 
 func HandleCameraWebRTC(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodDelete {
-		closeCameraWebRTCPeer(r.PathValue("id"))
+		// The peer leaves the table before the reply. Closing it takes seconds;
+		// a browser that stops the view and closes the tab within that time
+		// would never send its next DELETE, so the close finishes afterwards.
+		if peer := takeCameraWebRTCPeer(r.PathValue("id")); peer != nil {
+			go stopCameraWebRTCPeer(peer)
+		}
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}

@@ -60,6 +60,21 @@ type cameraSession struct {
 	Expires                          time.Time
 	Active                           int
 }
+
+// cameraActiveGrace covers the browser's reconnect after the broker closes a
+// WebRTC peer at its 15-minute limit; the reconnect renews Expires.
+const cameraActiveGrace = 2 * time.Minute
+
+// stale reports a session no viewer holds any more. A browser that vanished
+// without its DELETE (tab killed, Wi-Fi lost) would otherwise keep a WebRTC
+// session forever and, with three others, refuse every new viewer.
+func (c cameraSession) stale(now time.Time) bool {
+	if c.Active == 0 {
+		return now.After(c.Expires)
+	}
+	return now.After(c.Expires.Add(cameraActiveGrace))
+}
+
 type Server struct {
 	cfg         config.Config
 	auth        *auth.Manager
@@ -448,7 +463,7 @@ func (s *Server) routes() {
 		s.mu.Lock()
 		stalePeers := make([]string, 0, 1)
 		for k, c := range s.cameras {
-			if (c.Active == 0 && time.Now().After(c.Expires)) || (c.Owner == session.CSRF && c.Source == v.Source) {
+			if c.stale(time.Now()) || (c.Owner == session.CSRF && c.Source == v.Source) {
 				if c.PeerID != "" {
 					stalePeers = append(stalePeers, c.PeerID)
 				}

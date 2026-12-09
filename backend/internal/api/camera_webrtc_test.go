@@ -2,12 +2,15 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/np1-control-center/ncc/internal/config"
 )
@@ -77,5 +80,79 @@ func TestCameraWebRTCOfferUsesFixedSourceAndClosesBrokerPeer(t *testing.T) {
 	r.Body.Close()
 	if r.StatusCode != 200 || posts != 2 || deletes != 2 {
 		t.Fatalf("replacement peer cleanup = %d posts=%d deletes=%d", r.StatusCode, posts, deletes)
+	}
+}
+
+func TestAbandonedWebRTCSessionsStopHoldingTheViewerLimit(t *testing.T) {
+	s := New(config.Config{NetworkTrust: true, StateDir: t.TempDir()})
+	var mu sync.Mutex
+	peers, closed := 0, []string{}
+	s.client.Transport = stockAuditTransport(func(r *http.Request) (*http.Response, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method == http.MethodDelete {
+			closed = append(closed, strings.TrimPrefix(r.URL.Path, "/camera/webrtc/"))
+			return &http.Response{StatusCode: 204, Body: io.NopCloser(strings.NewReader(""))}, nil
+		}
+		peers++
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"type":"answer","sdp":"a","peerId":"peer-%d","transport":"webrtc-udp-h264"}`, peers)))}, nil
+	})
+	server := httptest.NewServer(s.Handler())
+	defer server.Close()
+	// Four browsers start a view and vanish without their DELETE.
+	view := func(source string) (*http.Client, string, int) {
+		client := server.Client()
+		client.Jar, _ = cookiejar.New(nil)
+		r := request(t, client, server, "GET", "/auth/session", "", nil)
+		var session struct{ CSRF string }
+		_ = json.NewDecoder(r.Body).Decode(&session)
+		r.Body.Close()
+		r = request(t, client, server, "POST", "/camera/sessions", session.CSRF, map[string]string{"source": source})
+		var camera struct{ ID string }
+		_ = json.NewDecoder(r.Body).Decode(&camera)
+		r.Body.Close()
+		if r.StatusCode != http.StatusCreated {
+			return client, "", r.StatusCode
+		}
+		r = request(t, client, server, "POST", "/camera/sessions/"+camera.ID+"/webrtc", session.CSRF, map[string]string{"type": "offer", "sdp": "o"})
+		r.Body.Close()
+		return client, camera.ID, r.StatusCode
+	}
+	ids := []string{}
+	for _, source := range []string{"front", "in", "front", "in"} {
+		_, id, status := view(source)
+		if status != 200 {
+			t.Fatalf("view %s = %d", source, status)
+		}
+		ids = append(ids, id)
+	}
+	if _, _, status := view("front"); status != http.StatusTooManyRequests {
+		t.Fatalf("fifth viewer while four are live = %d", status)
+	}
+	// Two sessions outlived the broker's 15-minute peer and the reconnect grace;
+	// one is just past its expiry, as while its browser reconnects.
+	s.mu.Lock()
+	now := time.Now()
+	for i, id := range ids[:3] {
+		c := s.cameras[id]
+		c.Expires = now.Add(-cameraActiveGrace - time.Second)
+		if i == 2 {
+			c.Expires = now.Add(-time.Second)
+		}
+		s.cameras[id] = c
+	}
+	s.mu.Unlock()
+	if _, _, status := view("front"); status != 200 {
+		t.Fatalf("viewer after abandoned sessions expired = %d", status)
+	}
+	s.mu.Lock()
+	_, reconnecting := s.cameras[ids[2]]
+	_, live := s.cameras[ids[3]]
+	_, abandoned := s.cameras[ids[0]]
+	s.mu.Unlock()
+	mu.Lock()
+	defer mu.Unlock()
+	if !reconnecting || !live || abandoned || strings.Join(closed, ",") != "peer-1,peer-2" && strings.Join(closed, ",") != "peer-2,peer-1" {
+		t.Fatalf("reconnecting=%t live=%t abandoned=%t closed=%v", reconnecting, live, abandoned, closed)
 	}
 }

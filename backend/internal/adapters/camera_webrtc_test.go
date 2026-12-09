@@ -2,9 +2,14 @@ package adapters
 
 import (
 	"bytes"
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/np1-control-center/ncc/internal/h264tail"
+	"github.com/pion/webrtc/v4"
 )
 
 func TestCameraAVCCToAnnexBPreservesCompleteNALUnits(t *testing.T) {
@@ -35,5 +40,38 @@ func TestCameraEncoderHubReturnsCurrentGOPAndDetectsLag(t *testing.T) {
 	_, _, _, gap = hub.after(8)
 	if !gap {
 		t.Fatal("subscriber that missed a GOP was allowed to consume dependent frames")
+	}
+}
+
+func TestCameraWebRTCDeleteReleasesThePeerBeforeItsSlowClose(t *testing.T) {
+	connection, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	streamContext, cancel := context.WithCancel(context.Background())
+	cameraWebRTCPeers.Lock()
+	cameraWebRTCPeers.items["delete-test"] = &cameraWebRTCPeer{connection: connection, cancel: cancel, source: "front"}
+	cameraWebRTCPeers.Unlock()
+	request := httptest.NewRequest(http.MethodDelete, "/camera/webrtc/delete-test", nil)
+	request.SetPathValue("id", "delete-test")
+	response := httptest.NewRecorder()
+	HandleCameraWebRTC(response, request)
+	cameraWebRTCPeers.Lock()
+	_, kept := cameraWebRTCPeers.items["delete-test"]
+	cameraWebRTCPeers.Unlock()
+	if response.Code != http.StatusNoContent || kept {
+		t.Fatalf("DELETE = %d, peer kept = %t", response.Code, kept)
+	}
+	select {
+	case <-streamContext.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the released peer's stream was never stopped")
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for connection.ConnectionState() != webrtc.PeerConnectionStateClosed {
+		if time.Now().After(deadline) {
+			t.Fatalf("the released peer was never closed: %s", connection.ConnectionState())
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

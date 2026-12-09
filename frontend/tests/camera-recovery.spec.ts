@@ -2,13 +2,13 @@ import {test,expect,type Page} from '@playwright/test'
 const url=process.env.NCC_UI_REVIEW_URL
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64')
 
-async function open(page:Page,stream:(id:string)=>Promise<{status:number;body?:Buffer}>,format:'jpeg'|'h264'='jpeg'){
+async function open(page:Page,stream:(id:string)=>Promise<{status:number;body?:Buffer}>,format:'jpeg'|'h264'='jpeg',webrtc:(id:string)=>number=()=>200){
  let created=0,deleted=0;const resolutions:string[]=[]
  await page.route('**/api/v1/**',async route=>{
   const path=new URL(route.request().url()).pathname,method=route.request().method()
   if(path.endsWith('/events'))return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'})
   if(path.endsWith('/camera/sessions')&&method==='POST'){created++;resolutions.push(route.request().postDataJSON().resolution);return route.fulfill({status:201,json:{id:'fixture-'+created}})}
-  if(path.includes('/camera/sessions/')&&path.endsWith('/webrtc'))return route.fulfill({json:{type:'answer',sdp:'synthetic-answer',width:1920,height:1080,fps:27,transport:'webrtc-udp-h264'}})
+  if(path.includes('/camera/sessions/')&&path.endsWith('/webrtc')){if(webrtc(path.split('/').at(-2)!)===403)return route.fulfill({status:403,json:{code:'CAMERA_SESSION_EXPIRED',reason:'配信を再開してください',status:'error'}});return route.fulfill({json:{type:'answer',sdp:'synthetic-answer',width:1920,height:1080,fps:27,transport:'webrtc-udp-h264'}})}
   if(path.includes('/camera/sessions/')&&path.endsWith('/stream')){const value=await stream(path.split('/').at(-2)!);return route.fulfill({status:value.status,contentType:value.status===200?'image/png':'text/plain',body:value.body||'unavailable'})}
   if(path.includes('/camera/sessions/')&&method==='DELETE'){deleted++;return route.fulfill({json:{ok:true}})}
   const value=path.endsWith('/auth/session')?{csrf:'fixture-token'}:path.endsWith('/settings')?{revision:1,theme:'dark',locale:'ja',favorites:[]}:path.endsWith('/capabilities')?[]:{}
@@ -20,15 +20,17 @@ async function open(page:Page,stream:(id:string)=>Promise<{status:number;body?:B
  return {created:()=>created,deleted:()=>deleted,resolutions:()=>resolutions}
 }
 
-test.describe('camera recovery without service actions (synthetic)',()=>{
- test.skip(!url,'Set NCC_UI_REVIEW_URL to isolated Vite')
- test('WebRTC uses one peer without MP4 fragments and keeps the last frame during a short stall',async({page})=>{
-  await page.addInitScript(()=>{
+function peerFixture(){
    const stats={offers:0,peers:0,plays:0,closed:0};(window as any).mediaFixture=stats
    class PeerFixture extends EventTarget{iceGatheringState='complete';connectionState='new';localDescription:any;ontrack:any;onconnectionstatechange:any;constructor(){super();stats.peers++}addTransceiver(){}async createOffer(){stats.offers++;return {type:'offer',sdp:'synthetic-offer'}}async setLocalDescription(value:any){this.localDescription=value}async setRemoteDescription(){this.connectionState='connected';this.onconnectionstatechange?.();this.ontrack?.({streams:[new MediaStream()],track:{}})}close(){if(this.connectionState==='closed')return;this.connectionState='closed';stats.closed++;this.onconnectionstatechange?.()}}
    ;(window as any).RTCPeerConnection=PeerFixture
    HTMLMediaElement.prototype.play=function(){stats.plays++;return new Promise<void>(()=>{})}
-  })
+}
+
+test.describe('camera recovery without service actions (synthetic)',()=>{
+ test.skip(!url,'Set NCC_UI_REVIEW_URL to isolated Vite')
+ test('WebRTC uses one peer without MP4 fragments and keeps the last frame during a short stall',async({page})=>{
+  await page.addInitScript(peerFixture)
   await open(page,async()=>({status:200,body:png}),'h264')
   await expect.poll(()=>page.evaluate(()=>(window as any).mediaFixture.plays)).toBeGreaterThan(0)
   expect(await page.evaluate(()=>(window as any).mediaFixture.offers)).toBe(1)
@@ -40,6 +42,16 @@ test.describe('camera recovery without service actions (synthetic)',()=>{
   await expect(page.getByText('カメラ出力の再開を待っています。',{exact:true})).toHaveCount(0)
   await page.getByRole('button',{name:'表示を停止',exact:true}).click()
   await expect.poll(()=>page.evaluate(()=>(window as any).mediaFixture.closed)).toBe(1)
+ })
+ test('H.264 starts a new session when NP1CC no longer knows the current one',async({page})=>{
+  await page.addInitScript(peerFixture)
+  const offered:string[]=[]
+  const state=await open(page,async()=>({status:200,body:png}),'h264',id=>{offered.push(id);return id==='fixture-1'?403:200})
+  await expect.poll(()=>page.evaluate(()=>(window as any).mediaFixture.plays)).toBeGreaterThan(0)
+  expect(state.created()).toBe(2);expect(state.deleted()).toBe(1)
+  expect(offered.slice(0,2)).toEqual(['fixture-1','fixture-2'])
+  await page.getByRole('button',{name:'表示を停止',exact:true}).click()
+  await expect.poll(()=>state.deleted()).toBe(2)
  })
  test('waits for a restarted producer and resumes in the same session',async({page})=>{
   let requests=0
