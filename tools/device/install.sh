@@ -250,6 +250,7 @@ else
     # of the updater, which therefore stopped at the first reboot.
     if test -f /etc/systemd/system/np1-control-update.service && test ! -f "$BASE/recovery/owner-recovery-install"; then
         python3 tools/postboot.py add-update
+        systemctl start np1-control-update.service || echo 'NP1CC updater did not start; it starts again at the next boot' >&2
     fi
     sh tools/verify.sh
 fi
