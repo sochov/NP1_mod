@@ -24,7 +24,7 @@
 
 所有者復旧方式では、同サービスの `Wants` に専用unitを登録し、専用の数値UID/GIDでWebを実行します。所有者の設定と既存の起動処理を保ち、Bluetoothの管理ブロックを追加します。取り消すときは `--action rollback-owner-recovery` を使います。標準導入の取り消しと再導入は [復旧手順](recovery.md) を参照してください。
 
-`NCC_EXIT_STATUS=0` を確認し、`python tools/connect.py --serial SERIAL` でWebを転送します。
+`NCC_EXIT_STATUS=0` を確認し、`python tools/connect.py --serial SERIAL` でWebを転送します。新規導入の出力にある `Failed to stop np1-control-tailscale.service: Unit np1-control-tailscale.service not loaded.` は、まだ存在しないサービスを止めようとしたときの表示で、問題ありません。配備後、本体の `/tmp/ncc-stage`（約340MB、RAM上）は不要です。次の配備で再転送されるため、`adb -s SERIAL shell rm -rf /tmp/ncc-stage` で削除できます。
 
 ビルドはフロントエンド、Goのテストと静的検査、Linux ARM64バイナリ、ナンバー認識のモデルと推論エンジン、Tailscale、ライセンス一覧、配備用manifestを生成します。Tailscaleは固定バージョンの公式AArch64配布物を取得し、公開SHA-256と照合してから成果物へ同梱します。成果物は `artifacts/ncc/` に置きます。配備はハッシュを確認し、変更前の復旧コピーを本体へ保存します。本体のNode.js常駐は不要ですが、導入・起動スクリプトは既存のPython 3を使用します。
 
