@@ -63,6 +63,19 @@ class PostbootTests(unittest.TestCase):
         self.assertEqual(added, postboot.transform(added, 'add', postboot.UPDATE_BLOCK))
         self.assertEqual(original, postboot.transform(added, 'remove', postboot.UPDATE_BLOCK))
         self.assertEqual(original, postboot.transform(original, 'remove', postboot.UPDATE_BLOCK))
+    def test_redeploy_and_uninstall_leave_no_blank_lines(self):
+        original = '#!/bin/sh\necho vendor\n\n# NP1_OWNER_USB_ROOT_ADB_V1\nfi\n'
+        install = (postboot.PICS_RT_BLOCK, postboot.AP_BLOCK, postboot.NATIVE_BLOCK, postboot.PLATE_BLOCK, postboot.BLOCK, postboot.LED_BLOCK, postboot.MODEM_BLOCK, postboot.APN_BLOCK, postboot.OTA_GUARD_BLOCK, postboot.UPLINK_BLOCK, postboot.VPN_BLOCK, postboot.UPDATE_BLOCK)
+        value = original
+        for block in install:
+            value = postboot.transform(value, 'add', block)
+        installed = value
+        for block in install[:-2]:
+            value = postboot.transform(value, 'add', block)
+        self.assertEqual(len(installed), len(value))
+        for block in (postboot.UPDATE_BLOCK, postboot.PICS_RT_BLOCK, postboot.UPLINK_BLOCK, postboot.OTA_GUARD_BLOCK, postboot.PLATE_BLOCK, postboot.APN_BLOCK, postboot.AP_BLOCK, postboot.NATIVE_BLOCK, postboot.VPN_BLOCK, postboot.LED_BLOCK, postboot.MODEM_BLOCK, postboot.BLOCK):
+            value = postboot.transform(value, 'remove', block)
+        self.assertEqual(original, value)
     def test_standard_install_starts_the_updater_after_a_reboot(self):
         root = pathlib.Path(__file__).resolve().parents[1] / 'tools/device'
         install = (root / 'update-install.sh').read_text(encoding='utf-8')

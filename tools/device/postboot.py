@@ -118,10 +118,18 @@ def transform(text, action, block=BLOCK):
                     UPLINK_BLOCK: (UPLINK_BLOCK, UPLINK_BLOCK_LEGACY)}.get(block, (block,))
         if text[start:finish] not in accepted:
             raise ValueError('Existing owner block differs; refusing to overwrite')
-        if block == PICS_RT_BLOCK and text[finish:finish+1] == '\n':
-            finish += 1
-        if block == UPDATE_BLOCK and text[finish:finish+2] == '\n\n' and text[finish+2:].startswith(BEGIN):
+        if block == PICS_RT_BLOCK:
+            if text[finish:finish+1] == '\n':
+                finish += 1
+        elif block == UPDATE_BLOCK and text[finish:finish+2] == '\n\n' and text[finish+2:].startswith(BEGIN):
             finish += 2
+        else:
+            # Take back the blank line 'add' put before the block and the block's
+            # line end, so redeploys and uninstall leave no growing blank lines.
+            if text[:start].endswith('\n\n'):
+                start -= 1
+            if text[finish:finish+1] == '\n':
+                finish += 1
         text = text[:start] + text[finish:]
     if action == 'add':
         if block == UPDATE_BLOCK and BEGIN in text.splitlines():
