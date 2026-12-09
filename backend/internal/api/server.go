@@ -471,6 +471,25 @@ func (s *Server) routes() {
 			}
 		}
 		if len(s.cameras) >= 4 {
+			// A browser that vanished without its DELETE keeps its session
+			// although the broker has already dropped the peer. Free those
+			// before refusing a viewer that is actually here.
+			live := map[string]string{}
+			for k, c := range s.cameras {
+				if c.Active != 0 && c.PeerID != "" {
+					live[k] = c.PeerID
+				}
+			}
+			s.mu.Unlock()
+			gone := s.goneCameraPeers(r.Context(), live)
+			s.mu.Lock()
+			for k, peerID := range gone {
+				if c, exists := s.cameras[k]; exists && c.PeerID == peerID {
+					delete(s.cameras, k)
+				}
+			}
+		}
+		if len(s.cameras) >= 4 {
 			s.mu.Unlock()
 			fail(w, 429, "RESOURCE_BUSY", "配信数の上限です")
 			return

@@ -75,3 +75,23 @@ func TestCameraWebRTCDeleteReleasesThePeerBeforeItsSlowClose(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+func TestCameraWebRTCReportsWhetherAPeerStillExists(t *testing.T) {
+	cameraWebRTCPeers.Lock()
+	cameraWebRTCPeers.items["exists-test"] = &cameraWebRTCPeer{source: "in"}
+	cameraWebRTCPeers.Unlock()
+	defer func() {
+		cameraWebRTCPeers.Lock()
+		delete(cameraWebRTCPeers.items, "exists-test")
+		cameraWebRTCPeers.Unlock()
+	}()
+	for id, want := range map[string]int{"exists-test": http.StatusNoContent, "missing-test": http.StatusNotFound} {
+		request := httptest.NewRequest(http.MethodGet, "/camera/webrtc/"+id, nil)
+		request.SetPathValue("id", id)
+		response := httptest.NewRecorder()
+		HandleCameraWebRTC(response, request)
+		if response.Code != want {
+			t.Fatalf("GET %s = %d, want %d", id, response.Code, want)
+		}
+	}
+}

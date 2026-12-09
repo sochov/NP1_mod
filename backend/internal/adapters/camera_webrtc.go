@@ -123,6 +123,19 @@ func cameraWebRTCStream(ctx context.Context, hub *cameraEncoderHub, track *webrt
 }
 
 func HandleCameraWebRTC(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		// The Web server asks whether a viewer's peer still exists before it
+		// refuses a new viewer at the session limit.
+		cameraWebRTCPeers.Lock()
+		_, exists := cameraWebRTCPeers.items[r.PathValue("id")]
+		cameraWebRTCPeers.Unlock()
+		if exists {
+			w.WriteHeader(http.StatusNoContent)
+		} else {
+			w.WriteHeader(http.StatusNotFound)
+		}
+		return
+	}
 	if r.Method == http.MethodDelete {
 		// The peer leaves the table before the reply. Closing it takes seconds;
 		// a browser that stops the view and closes the tab within that time

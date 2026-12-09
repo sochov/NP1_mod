@@ -94,6 +94,10 @@ func TestAbandonedWebRTCSessionsStopHoldingTheViewerLimit(t *testing.T) {
 			closed = append(closed, strings.TrimPrefix(r.URL.Path, "/camera/webrtc/"))
 			return &http.Response{StatusCode: 204, Body: io.NopCloser(strings.NewReader(""))}, nil
 		}
+		if r.Method == http.MethodGet {
+			// Every peer is still connected: only the expiry frees a session.
+			return &http.Response{StatusCode: 204, Body: io.NopCloser(strings.NewReader(""))}, nil
+		}
 		peers++
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"type":"answer","sdp":"a","peerId":"peer-%d","transport":"webrtc-udp-h264"}`, peers)))}, nil
 	})
@@ -154,5 +158,82 @@ func TestAbandonedWebRTCSessionsStopHoldingTheViewerLimit(t *testing.T) {
 	defer mu.Unlock()
 	if !reconnecting || !live || abandoned || strings.Join(closed, ",") != "peer-1,peer-2" && strings.Join(closed, ",") != "peer-2,peer-1" {
 		t.Fatalf("reconnecting=%t live=%t abandoned=%t closed=%v", reconnecting, live, abandoned, closed)
+	}
+}
+
+func TestVanishedViewerFreesItsSlotWhenTheLimitIsReached(t *testing.T) {
+	s := New(config.Config{NetworkTrust: true, StateDir: t.TempDir()})
+	var mu sync.Mutex
+	peers, checked := 0, 0
+	gone := map[string]bool{"peer-1": true, "peer-3": true}
+	s.client.Transport = stockAuditTransport(func(r *http.Request) (*http.Response, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.Method {
+		case http.MethodGet:
+			checked++
+			if gone[strings.TrimPrefix(r.URL.Path, "/camera/webrtc/")] {
+				return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader(""))}, nil
+			}
+			return &http.Response{StatusCode: 204, Body: io.NopCloser(strings.NewReader(""))}, nil
+		case http.MethodDelete:
+			return &http.Response{StatusCode: 204, Body: io.NopCloser(strings.NewReader(""))}, nil
+		}
+		peers++
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"type":"answer","sdp":"a","peerId":"peer-%d","transport":"webrtc-udp-h264"}`, peers)))}, nil
+	})
+	server := httptest.NewServer(s.Handler())
+	defer server.Close()
+	start := func(source string, webrtc bool) (string, int) {
+		client := server.Client()
+		client.Jar, _ = cookiejar.New(nil)
+		r := request(t, client, server, "GET", "/auth/session", "", nil)
+		var session struct{ CSRF string }
+		_ = json.NewDecoder(r.Body).Decode(&session)
+		r.Body.Close()
+		r = request(t, client, server, "POST", "/camera/sessions", session.CSRF, map[string]string{"source": source})
+		var camera struct{ ID string }
+		_ = json.NewDecoder(r.Body).Decode(&camera)
+		r.Body.Close()
+		if r.StatusCode != http.StatusCreated || !webrtc {
+			return camera.ID, r.StatusCode
+		}
+		r = request(t, client, server, "POST", "/camera/sessions/"+camera.ID+"/webrtc", session.CSRF, map[string]string{"type": "offer", "sdp": "o"})
+		r.Body.Close()
+		return camera.ID, r.StatusCode
+	}
+	ids := []string{}
+	for _, source := range []string{"front", "in", "front", "in"} {
+		id, status := start(source, true)
+		if status != 200 {
+			t.Fatalf("view %s = %d", source, status)
+		}
+		ids = append(ids, id)
+	}
+	mu.Lock()
+	if checked != 0 {
+		t.Fatalf("broker asked about peers below the limit: %d", checked)
+	}
+	mu.Unlock()
+	// Two of the four browsers vanished; the broker has dropped their peers.
+	if _, status := start("front", false); status != http.StatusCreated {
+		t.Fatalf("viewer after two browsers vanished = %d", status)
+	}
+	s.mu.Lock()
+	_, first := s.cameras[ids[0]]
+	_, second := s.cameras[ids[1]]
+	_, third := s.cameras[ids[2]]
+	_, fourth := s.cameras[ids[3]]
+	s.mu.Unlock()
+	if first || !second || third || !fourth {
+		t.Fatalf("sessions kept: %t %t %t %t", first, second, third, fourth)
+	}
+	// With every remaining peer connected the limit still holds.
+	gone = map[string]bool{}
+	if _, status := start("in", false); status != http.StatusCreated {
+		t.Fatalf("fourth session = %d", status)
+	}
+	if _, status := start("front", false); status != http.StatusTooManyRequests {
+		t.Fatalf("fifth live session = %d", status)
 	}
 }
