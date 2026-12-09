@@ -156,13 +156,21 @@ def update_target(filename, action, block):
     if before != after:
         stat = os.stat(filename)
         temporary = filename + '.ncc-new'
-        with open(temporary, 'w') as stream:
-            stream.write(after)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.chmod(temporary, stat.st_mode & 0o777)
-        if hasattr(os, 'chown'):
-            os.chown(temporary, stat.st_uid, stat.st_gid)
+        try:
+            with open(temporary, 'w') as stream:
+                stream.write(after)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.chmod(temporary, stat.st_mode & 0o777)
+            if hasattr(os, 'chown'):
+                os.chown(temporary, stat.st_uid, stat.st_gid)
+        except BaseException:
+            # A full /overlay must not leave a partial copy beside the original.
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+            raise
         try:
             os.replace(temporary, filename)
         except OSError as error:

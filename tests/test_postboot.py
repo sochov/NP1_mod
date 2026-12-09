@@ -99,6 +99,21 @@ class PostbootTests(unittest.TestCase):
                 self.assertIn(postboot.BLOCK,path.read_text(encoding='utf8'))
                 postboot.update_target(str(path),'remove',postboot.BLOCK)
                 self.assertNotIn(postboot.BEGIN,path.read_text(encoding='utf8'))
+    def test_failed_write_leaves_no_partial_copy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = pathlib.Path(directory) / 'post.sh'
+            target.write_text('#!/bin/sh\necho vendor\n', encoding='utf8')
+            fsync = postboot.os.fsync
+            def full(_):
+                raise OSError(28, 'No space left on device')
+            postboot.os.fsync = full
+            try:
+                with self.assertRaises(OSError):
+                    postboot.update_target(str(target), 'add', postboot.BLOCK)
+            finally:
+                postboot.os.fsync = fsync
+            self.assertEqual(['post.sh'], sorted(p.name for p in target.parent.iterdir()))
+            self.assertEqual('#!/bin/sh\necho vendor\n', target.read_text(encoding='utf8'))
     def test_idempotent_preserves_other_owner_hooks(self):
         original = '#!/bin/sh\necho vendor\n# OTHER_OWNER_BLOCK\necho keep\n'
         added = postboot.transform(original, 'add')
