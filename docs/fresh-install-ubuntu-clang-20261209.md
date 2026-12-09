@@ -80,6 +80,35 @@ NP1CCが未導入のNP1（ファームウェア202404231204、`np1-owner-recover
 
 再導入の検証で退避した配備ディレクトリ（各約340MB）を5つ残し、`/overlay` を満杯にした。導入は `No space left on device` で止まり、自動の取り消しも途中で止まった。空きを作ってから `--action uninstall` を実行すると、`init.post_boot.sh`・nccアカウント・firewall・純正OTAの状態まで導入前に戻った。[復旧手順](recovery.md) に、退避ディレクトリの削除と満杯時の対処を追記した。
 
+## まっさらな状態からの再導入（2026-12-10、`1804e9f`）
+
+PRの最終版で、純正サービスが稼働しNP1CCがなくroot ADBだけがある状態から、もう一度導入した。
+
+### まっさらな状態にする
+
+1. `deploy.py --action uninstall` を実行した（`NCC_EXIT_STATUS=0`）。
+2. 配備ディレクトリ `/overlay/owner-apps/np1-control` と本体の `/tmp/ncc-stage` を削除した。
+3. `/overlay/etc` に残っていた `passwd`・`group`・`shadow`・`gshadow` とそれぞれの `-` 付きファイルを削除し、再起動した。これらは導入前のバックアップになく、nccアカウントの作成・削除で上位層に残ったもので、本体の4ファイルは純正と内容・権限が同じだった。
+
+再起動後、導入前のバックアップ（`preflight-20261208T140613Z`）と次の点が一致した。
+
+- `/overlay/etc` のファイル一覧と内容。差分は、所有者がバックアップ取得直後に追加したLTEバンド設定（`initscripts/syschmod.sh` と `np1-band-policy-safe.service`）だけ。
+- `init.post_boot.sh`、iptables・ip6tables、systemdのunit一覧（バンド設定の1件を除く）、純正OTAのファイルと属性。
+- nccアカウント、NP1CCのunit、DriveRecへのフックの読み込みが、いずれもない。純正の録画とWi-Fi STAは稼働中。
+
+### 導入と確認
+
+- 手順書どおりに、`adb devices -l`、`uid=0(root)`、`np1-owner-recovery.service` が `inactive`（標準導入）、`VERSION_ID` を確認した。
+- 成果物を削除してからUbuntuでフルビルドし（終了コード0、作業ツリーの変更なし）、`deploy.py --serial SERIAL` で導入した。163秒で `NCC_EXIT_STATUS=0` になった。エラー・警告に当たる出力は、手順書に記載済みの `Failed to stop np1-control-tailscale.service` だけだった。
+- `verify` が成功した。録画フック（`hookLoaded`・`applied`）、最新MP4、前方・車内のJPEG、更新確認（0.8.4、新しい版なし）を確認した。更新用のpost-bootブロックはWebのブロックより前に入った。
+- 本体APを一時的に有効にし、管理画面で前方・車内を並べて表示した。3回とも、1920×1080のH.264の最初のフレームが1.3〜3.2秒で表示された。受信は前方18〜20fps、車内16fps。表示後の空き枠は4件中4件だった。
+- 再起動後、NP1CCの全unitが再起動前と同じ状態で起動した。`update-recover`・更新サービスはbrokerより前に起動した。`verify`、録画フック、JPEG、更新確認、2画面のライブ（2回）も成功し、空き枠は4件中4件だった。
+- 確認後、APを無効に戻し、検証用のWi-Fi接続と本体の `/tmp/ncc-stage` を削除した。
+
+### 観測
+
+- 再起動のとき書き込み中だった録画は、純正の状態でもNP1CC導入後でも、目次（`moov`）のない読めないファイルになった。NP1CC導入後の再起動では、終了処理の途中で録画ファイルがもう一度切り替わり、そのファイルも目次がなかった。前回の起動のログは残らないため、原因は特定していない。NP1CCには、停止時に録画設定を戻す処理はない。
+
 ## 未確認
 
 - 実機は1台（ファームウェア202404231204）だけで確認した。
