@@ -95,6 +95,18 @@ if test -f /overlay/owner-apps/np1-control/enabled && test -f /overlay/owner-app
 fi
 # END NP1_CONTROL_CENTER_PICS_RT_V1'''
 
+# This firmware mounts the /etc overlay after systemd's boot transaction, so the
+# updater's WantedBy links never start it after a reboot. The block precedes
+# the Web/broker block: update-recover must restore an interrupted update
+# before the owner workers start, as its unit's Before= ordering intends.
+UPDATE_BLOCK = '''# BEGIN NP1_CONTROL_CENTER_UPDATE_V1
+if test -f /overlay/owner-apps/np1-control/enabled && test -f /etc/systemd/system/np1-control-update.service; then
+    systemctl daemon-reload
+    systemctl start np1-control-update-recover.service || true
+    systemctl restart np1-control-update.service || true
+fi
+# END NP1_CONTROL_CENTER_UPDATE_V1'''
+
 def transform(text, action, block=BLOCK):
     begin, end = block.splitlines()[0], block.splitlines()[-1]
     if text.count(begin) != text.count(end) or text.count(begin) > 1:
@@ -108,8 +120,13 @@ def transform(text, action, block=BLOCK):
             raise ValueError('Existing owner block differs; refusing to overwrite')
         if block == PICS_RT_BLOCK and text[finish:finish+1] == '\n':
             finish += 1
+        if block == UPDATE_BLOCK and text[finish:finish+2] == '\n\n' and text[finish+2:].startswith(BEGIN):
+            finish += 2
         text = text[:start] + text[finish:]
     if action == 'add':
+        if block == UPDATE_BLOCK and BEGIN in text.splitlines():
+            at = text.index(BEGIN)
+            return text[:at] + block + '\n\n' + text[at:]
         if block == PICS_RT_BLOCK:
             shebang, newline, rest = text.partition('\n')
             if newline and shebang.startswith('#!'):
@@ -170,9 +187,9 @@ if __name__ == '__main__':
         raise RuntimeError('Unexpected /etc upperdir; inspect before modifying post-boot')
     option=sys.argv[1]
     action=option.split('-')[0]
-    if option not in ('add','remove','add-vpn','remove-vpn','add-led','remove-led','add-modem','remove-modem','add-native','remove-native','add-ap','remove-ap','add-apn','remove-apn','add-plate','remove-plate','add-ota-guard','remove-ota-guard','add-uplink','remove-uplink','add-pics-rt','remove-pics-rt'):
+    if option not in ('add','remove','add-vpn','remove-vpn','add-led','remove-led','add-modem','remove-modem','add-native','remove-native','add-ap','remove-ap','add-apn','remove-apn','add-plate','remove-plate','add-ota-guard','remove-ota-guard','add-uplink','remove-uplink','add-pics-rt','remove-pics-rt','add-update','remove-update'):
         raise ValueError('Unsupported post-boot action')
-    block=PICS_RT_BLOCK if option.endswith('-pics-rt') else UPLINK_BLOCK if option.endswith('-uplink') else OTA_GUARD_BLOCK if option.endswith('-ota-guard') else VPN_BLOCK if option.endswith('-vpn') else LED_BLOCK if option.endswith('-led') else MODEM_BLOCK if option.endswith('-modem') else NATIVE_BLOCK if option.endswith('-native') else AP_BLOCK if option.endswith('-ap') else APN_BLOCK if option.endswith('-apn') else PLATE_BLOCK if option.endswith('-plate') else BLOCK
+    block=PICS_RT_BLOCK if option.endswith('-pics-rt') else UPDATE_BLOCK if option.endswith('-update') else UPLINK_BLOCK if option.endswith('-uplink') else OTA_GUARD_BLOCK if option.endswith('-ota-guard') else VPN_BLOCK if option.endswith('-vpn') else LED_BLOCK if option.endswith('-led') else MODEM_BLOCK if option.endswith('-modem') else NATIVE_BLOCK if option.endswith('-native') else AP_BLOCK if option.endswith('-ap') else APN_BLOCK if option.endswith('-apn') else PLATE_BLOCK if option.endswith('-plate') else BLOCK
     update_target('/overlay/etc/init.post_boot.sh',action,block)
     parent=os.open('/overlay/etc',os.O_RDONLY)
     try:

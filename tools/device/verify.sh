@@ -107,6 +107,10 @@ if test -f "$BASE/recovery/owner-recovery-install"; then
     fi
 else
     grep -q '^# BEGIN NP1_CONTROL_CENTER_V1$' /overlay/etc/init.post_boot.sh
+    if test "$fresh" = --fresh; then
+        grep -q '^# BEGIN NP1_CONTROL_CENTER_UPDATE_V1$' /overlay/etc/init.post_boot.sh ||
+            { echo 'Missing post-boot updater start' >&2; exit 1; }
+    fi
 fi
 if test -f /etc/systemd/system/np1-control-plate.service; then
     for i in 1 2 3 4 5 6 7 8 9 10; do test -S /run/np1-control-plate/sensor.sock && break; sleep 1; done

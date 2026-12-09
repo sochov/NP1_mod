@@ -55,6 +55,26 @@ class PostbootTests(unittest.TestCase):
             value=postboot.transform(value,'remove',block)
         self.assertIn('echo vendor',value)
         self.assertNotIn('NP1_CONTROL_CENTER',value)
+    def test_updater_block_starts_before_the_owner_workers(self):
+        original = '#!/bin/sh\necho vendor\n\n' + postboot.BLOCK + '\n\n' + postboot.VPN_BLOCK + '\n'
+        added = postboot.transform(original, 'add', postboot.UPDATE_BLOCK)
+        self.assertLess(added.index(postboot.UPDATE_BLOCK), added.index(postboot.BLOCK))
+        self.assertLess(added.index('np1-control-update-recover.service'), added.index('restart np1-control-update.service'))
+        self.assertEqual(added, postboot.transform(added, 'add', postboot.UPDATE_BLOCK))
+        self.assertEqual(original, postboot.transform(added, 'remove', postboot.UPDATE_BLOCK))
+        self.assertEqual(original, postboot.transform(original, 'remove', postboot.UPDATE_BLOCK))
+    def test_standard_install_starts_the_updater_after_a_reboot(self):
+        root = pathlib.Path(__file__).resolve().parents[1] / 'tools/device'
+        install = (root / 'update-install.sh').read_text(encoding='utf-8')
+        standard = install[install.index('    systemctl enable $SERVICES'):]
+        self.assertIn('python3 tools/postboot.py add-update', standard[:standard.index('\nfi\n')])
+        self.assertIn('if test ! -f "$BACKUP/postboot-update"; then python3 "$STAGE/tools/postboot.py" remove-update; fi', install)
+        self.assertIn('python3 "$(dirname "$0")/postboot.py" remove-update', (root / 'update-remove.sh').read_text(encoding='utf-8'))
+        self.assertIn("grep -q '^# BEGIN NP1_CONTROL_CENTER_UPDATE_V1$' /overlay/etc/init.post_boot.sh", (root / 'verify.sh').read_text(encoding='utf-8'))
+        # A redeploy repairs standard installations made by earlier builds.
+        redeploy = (root / 'install.sh').read_text(encoding='utf-8')
+        redeploy = redeploy[redeploy.index('    sh tools/verify.sh --fresh\nelse\n'):]
+        self.assertIn('python3 tools/postboot.py add-update', redeploy[:redeploy.index('    sh tools/verify.sh\nfi\n')])
     def test_atomic_persistent_target_and_live_target(self):
         with tempfile.TemporaryDirectory() as directory:
             root=pathlib.Path(directory)
