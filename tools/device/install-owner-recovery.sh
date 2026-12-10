@@ -61,7 +61,10 @@ rollback() {
     done
     if test -f "$BASE/private/ota-policy/ledger.json" && test -x "$BASE/bin/ncc"; then
         sh "$STAGE/tools/ota-policy.sh" guard-release >/dev/null || return 1
-        sh "$STAGE/tools/ota-policy.sh" uninstall >/dev/null || return 1
+        # A ledger already released by a rollback has restored the original.
+        if grep -q '"Managed":true' "$BASE/private/ota-policy/ledger.json"; then
+            sh "$STAGE/tools/ota-policy.sh" uninstall >/dev/null || return 1
+        fi
     fi
     if test -f "$BASE/firewall-owned"; then sh "$BASE/tools/firewall.sh" remove || return 1; fi
     systemctl daemon-reload || return 1

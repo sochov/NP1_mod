@@ -350,6 +350,11 @@ func (s store) run(action string, expected string, disabled bool) (Status, error
 		}
 		return s.change(l, s.disabledFlag())
 	}
+	// A released ledger already records the restored original. A failed first
+	// install runs rollback and then uninstall, so releasing again is a no-op.
+	if (action == "rollback" || action == "uninstall") && l.Version == 1 && !l.Managed {
+		return s.status()
+	}
 	if l.Version != 1 || !l.Managed {
 		return Status{}, ErrUnmanaged
 	}

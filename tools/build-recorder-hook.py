@@ -24,7 +24,9 @@ material=ROOT/'resources/native-sysroot'
 for name in ('libc.so.6','libdl.so.2','libpthread.so.0'):
  if not (material/name).is_file():raise SystemExit('Missing owner-device link material: '+name)
 out=ROOT/'artifacts/recorder-hook';out.mkdir(parents=True,exist_ok=True);library=out/'libncc-driverec-hook.so'
-subprocess.run(common+['--target=aarch64-linux-gnu','-nostdlib','-fPIC','-shared',str(ROOT/'tools/native/recorder-hook.c'),str(material/'libdl.so.2'),str(material/'libpthread.so.0'),str(material/'libc.so.6'),'-Wl,--allow-shlib-undefined','-Wl,-Bsymbolic','-Wl,-z,relro','-Wl,-z,now','-Wl,-soname,libncc-driverec-hook.so','-o',str(library)],check=True)
+# Clang enables AArch64 outline atomics by default on some hosts (e.g. Ubuntu); their
+# __aarch64_* helpers come from libgcc, which DriveRec does not load, so dlopen fails.
+subprocess.run(common+['--target=aarch64-linux-gnu','-mno-outline-atomics','-nostdlib','-fPIC','-shared',str(ROOT/'tools/native/recorder-hook.c'),str(material/'libdl.so.2'),str(material/'libpthread.so.0'),str(material/'libc.so.6'),'-Wl,--allow-shlib-undefined','-Wl,-Bsymbolic','-Wl,-z,relro','-Wl,-z,now','-Wl,-soname,libncc-driverec-hook.so','-o',str(library)],check=True)
 with library.open('rb') as stream:
  image=ELFFile(stream);dynamic=image.get_section_by_name('.dynamic');needed=[x.needed for x in dynamic.iter_tags('DT_NEEDED')];symbols={x.name for x in image.get_section_by_name('.dynsym').iter_symbols() if x['st_value']}
  if image['e_machine']!='EM_AARCH64':raise SystemExit('Incorrect architecture')
@@ -36,6 +38,12 @@ with library.open('rb') as stream:
  if not image.get_section_by_name('.init_array') or not image.get_section_by_name('.init_array').data():raise SystemExit('Startup constructor missing')
  for segment in image.iter_segments():
   if segment['p_type']=='PT_GNU_STACK' and segment['p_flags']&1:raise SystemExit('Executable stack is forbidden')
+ undefined={x.name for x in image.get_section_by_name('.dynsym').iter_symbols() if x.name and x['st_shndx']=='SHN_UNDEF' and x['st_info']['bind']!='STB_WEAK'}
+provided=set()
+for name in ('libc.so.6','libdl.so.2','libpthread.so.0'):
+ with (material/name).open('rb') as stream:provided|={x.name for x in ELFFile(stream).get_section_by_name('.dynsym').iter_symbols() if x.name and x['st_shndx']!='SHN_UNDEF'}
+# --allow-shlib-undefined lets the link succeed; DriveRec's dlopen would not.
+if undefined-provided:raise SystemExit('Hook imports symbols the device libraries do not provide: '+', '.join(sorted(undefined-provided)))
 sources=[ROOT/'tools/native'/x for x in ('recorder-hook.c','recorder-hook-config.h','native-core.h','test-recorder-hook-config.c','test-recorder-hook-config.cjs')]
 with library.open('rb') as stream:
  image=ELFFile(stream);applied=next(x for x in image.get_section_by_name('.dynsym').iter_symbols() if x.name=='ncc_recorder_applied_status')['st_value']

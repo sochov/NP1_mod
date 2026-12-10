@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -30,6 +31,27 @@ func (s *Server) closeCameraWebRTC(id string) {
 			_ = response.Body.Close()
 		}
 	}
+}
+
+// goneCameraPeers returns the sessions whose broker peer no longer exists.
+// A peer the broker cannot confirm either way is kept.
+func (s *Server) goneCameraPeers(ctx context.Context, peers map[string]string) map[string]string {
+	gone := map[string]string{}
+	for session, peerID := range peers {
+		check, cancel := context.WithTimeout(ctx, 2*time.Second)
+		request, err := http.NewRequestWithContext(check, http.MethodGet, "http://broker/camera/webrtc/"+url.PathEscape(peerID), nil)
+		if err == nil {
+			response, requestErr := s.client.Do(request)
+			if requestErr == nil {
+				if response.StatusCode == http.StatusNotFound {
+					gone[session] = peerID
+				}
+				_ = response.Body.Close()
+			}
+		}
+		cancel()
+	}
+	return gone
 }
 
 func (s *Server) cameraWebRTC(w http.ResponseWriter, r *http.Request) {

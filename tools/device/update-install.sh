@@ -44,6 +44,7 @@ for file in public.key repository verify.sh; do
     if test -f "$UPDATE/$file"; then cp -p "$UPDATE/$file" "$BACKUP/$file"; fi
 done
 if test -f "$BASE/bin/ncc-updater"; then cp -p "$BASE/bin/ncc-updater" "$BACKUP/ncc-updater"; fi
+if grep -qxF '# BEGIN NP1_CONTROL_CENTER_UPDATE_V1' /overlay/etc/init.post_boot.sh; then touch "$BACKUP/postboot-update"; fi
 for unit in $SERVICES; do
     if test -L "$OWNER_WANTS/$unit"; then
         test "$(readlink "$OWNER_WANTS/$unit")" = "$UNITS/$unit"
@@ -73,6 +74,7 @@ finish() {
             if test "$(readlink "$OWNER_WANTS/$unit" 2>/dev/null || true)" = "$UNITS/$unit" &&
                 test ! -f "$BACKUP/$unit.owner-wants"; then rm "$OWNER_WANTS/$unit"; fi
         done
+        if test ! -f "$BACKUP/postboot-update"; then python3 "$STAGE/tools/postboot.py" remove-update; fi
         systemctl daemon-reload
         for unit in $SERVICES; do
             if test -f "$BACKUP/$unit.enabled"; then systemctl enable "$unit"; fi
@@ -108,6 +110,9 @@ if test -f "$BASE/recovery/owner-recovery-install"; then
 else
     systemctl daemon-reload
     systemctl enable $SERVICES
+    # The /etc overlay appears after systemd's boot transaction: without the
+    # post-boot block the updater never starts again after a reboot.
+    python3 tools/postboot.py add-update
 fi
 systemctl start np1-control-update.service
 for attempt in 1 2 3 4 5; do

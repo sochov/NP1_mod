@@ -59,6 +59,18 @@ class RecorderHookContractTests(unittest.TestCase):
         self.assertIn("H.264 recorder hook was not loaded", verify)
         self.assertIn('b\'"applied":true\' in recorder', verify)
 
+    def test_hook_build_does_not_depend_on_host_atomic_helpers(self):
+        build = (ROOT / "tools/build-recorder-hook.py").read_text(encoding="utf8")
+        self.assertIn("'--target=aarch64-linux-gnu','-mno-outline-atomics'", build)
+        self.assertIn("Hook imports symbols the device libraries do not provide", build)
+        injection = (ROOT / "backend/internal/adapters/recorder_advanced.go").read_text(encoding="utf8")
+        self.assertIn('"recorder runtime injection failed: %w: %q"', injection)
+
+    def test_uninstall_skips_an_already_released_ota_ledger(self):
+        for relative in ("tools/device/uninstall.sh", "tools/device/install-owner-recovery.sh"):
+            text = (ROOT / relative).read_text(encoding="utf8")
+            self.assertIn("grep -q '\"Managed\":true'", text, relative)
+
     def test_drive_rec_preload_dropin_is_removed(self):
         self.assertFalse((ROOT / "systemd/90-ncc-recorder-hook.conf").exists())
         for relative in ("tools/device/install.sh", "tools/device/install-owner-recovery.sh", "tools/device/recorder-hook-update.sh"):

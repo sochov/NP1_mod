@@ -246,6 +246,12 @@ if test ! -f "$BACKUP/ncc"; then
     sh tools/update-install.sh --official
     sh tools/verify.sh --fresh
 else
+    # Standard installations from 0.8.3 and earlier lack the post-boot start
+    # of the updater, which therefore stopped at the first reboot.
+    if test -f /etc/systemd/system/np1-control-update.service && test ! -f "$BASE/recovery/owner-recovery-install"; then
+        python3 tools/postboot.py add-update
+        systemctl start np1-control-update.service || echo 'NP1CC updater did not start; it starts again at the next boot' >&2
+    fi
     sh tools/verify.sh
 fi
 for unit in app-@Communication app-@DriveRec app-@ImageRecog app-@Voice qmmf-server NEventWatcherCom; do systemctl show "$unit.service" -p Id -p ActiveState -p SubState; done > "$BACKUP/stock-after.txt"

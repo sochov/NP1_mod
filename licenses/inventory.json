@@ -3,8 +3,8 @@
   "inputHashes": {
     "backend/go.mod": "4dc9847fb1ede8d48d2657e691a9f190edd5ca74b7e87c34a0e376f9550bea64",
     "backend/go.sum": "08f3d1fbc96727402e5be326a1d3ee62be9e966c7303b1557d391552ddd74cd6",
-    "frontend/package.json": "980da0534a2fcd4ac1ef2f90df7525635d80ad8d17700fac6c1163fbcb40145d",
-    "frontend/package-lock.json": "9e62d28085da35a5dddf52ffc34cece014a4ccf993ee0d0d10a10f068292868c"
+    "frontend/package.json": "56abb521a2efb1360cdc271f695ad5e1b103e747371e1167483cdc37263dbb04",
+    "frontend/package-lock.json": "5ea4aaaf415993327ab65fe30a7b00cc9cfbc2a0c1c96e1102382ee014b95eab"
   },
   "packages": [
     {

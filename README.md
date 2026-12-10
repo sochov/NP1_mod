@@ -42,7 +42,7 @@ python tools/deploy.py --serial SERIAL
 python tools/connect.py --serial SERIAL
 ```
 
-`SERIAL`は接続したNP1のADB識別子に置き換えてください。Linux / macOSではビルドに `sh tools/build.sh` を使います。ビルドには依存パッケージを取得するネット接続が必要です。
+`SERIAL`は接続したNP1のADB識別子に置き換えてください。Linux / macOSではビルドに `sh tools/build.sh` を使い、`python` を `python3` に読み替えます。ビルドには依存パッケージを取得するネット接続が必要です。
 
 ADB転送後は **http://127.0.0.1/**、管理LANからは **http://本体の管理IP/** で開きます。HTTPは80、HTTPSは443です。Webパスワードは設けず、ホットスポットの認証とTailscale側の接続制御を使います。HTTPSは本体で生成する自己署名証明書を使用します。
 
