@@ -33,7 +33,7 @@ python tools/deploy.py --serial SERIAL --action update-install --update-key-file
 
 ## GitHub Releaseの登録
 
-所有者PCの現行ビルドでは、Web UIを埋め込んだ `linux/arm64` の `artifacts/ncc/bin/ncc` を生成します。実機用ビルドには所有者が用意する純正付属のリンク用材料が必要です。材料は配布パッケージの対象外です。 [録画フックのビルド契約](recorder-build-contract-20261119.md)
+所有者PCの現行ビルドでは、Web UIを埋め込んだ `linux/arm64` の `artifacts/ncc/bin/ncc` を生成します。実機用ビルドには所有者が用意する純正付属のリンク用材料が必要です。材料は配布パッケージの対象外です。 [録画フックのビルド契約](recorder-build.md)
 
 Pythonの `cryptography` とEd25519 PKCS#8 PEMの秘密鍵を用意し、ビルド後に次を実行します。秘密鍵は所有者のアクセス制限のある領域に保管します。
 
@@ -41,7 +41,7 @@ Pythonの `cryptography` とEd25519 PKCS#8 PEMの秘密鍵を用意し、ビル�
 python tools/package-np1cc-release.py --key PATH/release-ed25519.pem --out artifacts/releases/v0.5.0
 ```
 
-`v0.5.0` のReleaseには、このフォルダの導入用ZIP、導入情報と署名、公開鍵を添付します。0.5.0は更新サービスの初回導入版です。以後の版で互換更新を配布する場合は、更新元として実機で互換性を確認した旧版の `ncc` を `--from-binary PATH/ncc` で追加指定します。複数指定できます。この場合は更新用の `np1cc-update-linux-arm64.gz`、`np1cc-update.json`、`np1cc-update.json.sig` が追加で生成されます。署名したタグは固定し、修正は新しいバージョンで公開します。 [GitHub ReleasesのAPI](https://docs.github.com/en/rest/releases/releases)
+Releaseには、このフォルダの導入用ZIP、導入情報と署名、公開鍵を添付します。互換更新を配布する場合は、更新元として互換性を確認した旧版の `ncc` を `--from-binary PATH/ncc` で追加指定します。複数指定できます。この場合は更新用の `np1cc-update-linux-arm64.gz`、`np1cc-update.json`、`np1cc-update.json.sig` が追加で生成されます。添付前にZIPの内容とハッシュを確認します。署名したタグは固定し、修正は新しいバージョンで公開します。 [GitHub ReleasesのAPI](https://docs.github.com/en/rest/releases/releases)
 
 ## 更新の範囲と復旧
 

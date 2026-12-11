@@ -14,7 +14,7 @@ go test ./...
 go vet ./...
 mkdir -p "$ROOT/artifacts/ncc/bin" "$ROOT/artifacts/ncc/tools"
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="$RECORDER_LDFLAGS" -o "$ROOT/artifacts/ncc/bin/ncc" ./cmd/ncc
-go version -m "$ROOT/artifacts/ncc/bin/ncc" > "$ROOT/artifacts/ncc/build-info.txt"
+go version -m ../artifacts/ncc/bin/ncc > "$ROOT/artifacts/ncc/build-info.txt"
 python3 "$ROOT/tools/verify-recorder-artifacts.py" --binary "$ROOT/artifacts/ncc/bin/ncc"
 cp -R "$ROOT/systemd" "$ROOT/artifacts/ncc/"
 for tool in "$ROOT/tools/device/"*; do

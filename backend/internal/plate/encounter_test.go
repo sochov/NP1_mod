@@ -128,10 +128,11 @@ func TestRegisteredEncounterJoinsFastLateralFragments(t *testing.T) {
 	s := NewStore(t.TempDir())
 	at := time.Date(2026, 11, 27, 14, 29, 41, 722000000, time.UTC)
 	settings := DefaultSettings()
-	boxes := [][4]int{{235, 663, 47, 42}, {274, 655, 47, 36}, {339, 637, 50, 34}, {366, 630, 47, 32}, {395, 627, 42, 27}, {458, 610, 42, 25}}
+	// Synthetic boxes reproduce short, fast-moving detections before one sustained track.
+	boxes := [][4]int{{240, 660, 48, 40}, {280, 650, 48, 37}, {330, 640, 48, 34}, {370, 630, 46, 31}, {410, 620, 44, 28}, {450, 610, 42, 25}}
 	for i, box := range boxes {
 		d := leadDetection("pt-fast-"+string(rune('a'+i)), at.Add(time.Duration(i)*125*time.Millisecond), 0, 1,
-			Reading{Number: "8692", Confidence: .95})
+			Reading{Number: "2468", Confidence: .95})
 		d.Track.Support = 1
 		d.Track.InstantVerified = true
 		d.Box = box
@@ -140,8 +141,8 @@ func TestRegisteredEncounterJoinsFastLateralFragments(t *testing.T) {
 		}
 	}
 	lead := leadDetection("pt-fast-lead", at.Add(750*time.Millisecond), 14*time.Second, 98,
-		Reading{Number: "8692", Confidence: .89})
-	lead.Box = [4]int{478, 605, 40, 24}
+		Reading{Number: "2468", Confidence: .89})
+	lead.Box = [4]int{475, 600, 40, 24}
 	if o, err := s.Ingest(lead, settings, nil); err != nil || o.Skipped != "" || o.New {
 		t.Fatalf("lead: %+v %v", o, err)
 	}
@@ -154,7 +155,7 @@ func TestRegisteredEncounterJoinsFastLateralFragments(t *testing.T) {
 func TestFastFragmentsRequireContinuity(t *testing.T) {
 	at := time.Now()
 	base := Record{ID: "pt-a", FirstSeen: at, LastSeen: at, Sightings: 1,
-		Reading: Reading{Number: "8692", Confidence: .94}, Box: [4]int{300, 620, 48, 32}}
+		Reading: Reading{Number: "2468", Confidence: .94}, Box: [4]int{300, 620, 48, 32}}
 	for _, tc := range []struct {
 		name   string
 		adjust func(*Record, *Record)
@@ -184,9 +185,9 @@ func TestRepairFastFragmentEncountersIsExplicitAndIdempotent(t *testing.T) {
 	at := time.Now()
 	records := map[string]Record{
 		"pt-root": {ID: "pt-root", FirstSeen: at, LastSeen: at, Sightings: 1,
-			Reading: Reading{Number: "8692", Confidence: .95}, Box: [4]int{300, 620, 48, 32}},
+			Reading: Reading{Number: "2468", Confidence: .95}, Box: [4]int{300, 620, 48, 32}},
 		"pt-next": {ID: "pt-next", FirstSeen: at.Add(125 * time.Millisecond), LastSeen: at.Add(125 * time.Millisecond), Sightings: 1,
-			Reading: Reading{Number: "8692", Confidence: .94}, Box: [4]int{340, 615, 47, 31}},
+			Reading: Reading{Number: "2468", Confidence: .94}, Box: [4]int{340, 615, 47, 31}},
 		"pt-other": {ID: "pt-other", FirstSeen: at.Add(250 * time.Millisecond), LastSeen: at.Add(250 * time.Millisecond), Sightings: 1,
 			Reading: Reading{Number: "1234", Confidence: .96}, Box: [4]int{380, 610, 47, 31}},
 	}

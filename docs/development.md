@@ -100,14 +100,19 @@ Pythonのテスト（`tests/test_plate_labels.py`）は、OpenCV・NumPy・Pillo
 
 ## 公開前の確認
 
+`docs/` は、利用者と開発参加者向けの導入・利用・復旧・開発手順、仕様、変更履歴、公開できる評価方法と集計に使います。個別の配備・調査の記録、端末ごとの検証結果、評価の原資料は Git 管理外の `docs_private/` に保存します。公開文書を追加するときは、目的と掲載内容を確認し、`tools/check-public-tree.py` の公開文書一覧も更新します。
+
+実機のナンバー・走行位置・撮影日時、シリアル、ネットワーク識別子、資格情報、作業用絶対パスは、ソース、説明文、コミット、PR、Actions出力、配布物に含めないでください。回帰試験は、同一性、時間差、位置関係など検証に必要な条件を合成データで再現します。公開用のモデル・バイナリは出所と再配布条件を確認します。
+
 ```powershell
 python tools/check-public-tree.py
 python tools/third-party-licenses.py
 python tools/check-doc-links.py
 git diff --check
+git diff --cached --check
 ```
 
-秘密値との照合には `tools/check-public-tree.py --known-private-values PATH` を使用できます。指定ファイルはGit対象外に置くJSON文字列配列で、検査結果に値そのものを表示しません。この検査は既知の値と公開対象パスを確認するもので、未知の秘密情報まで自動で保証するものではありません。
+既知の非公開値との照合には `python tools/check-public-tree.py --known-private-values PATH` を使います。指定ファイルはGit対象外に置くJSON文字列配列で、検査結果に値そのものを表示しません。公開パスと文書内の一部の情報を自動検査し、ステージ済みの差分とコミット文を目視でも確認します。公開する添付物はパッケージ内部のファイルとハッシュも確認します。
 
 変更をstageした後に `python tools/verify-public-build.py --go PATH_TO_GO` を実行すると、Git indexだけを隔離ディレクトリへ展開し、端末由来のファイルや非公開資料なしで通常ビルドできることを確認します。公開スクリーンショットは `frontend/tests/readme-screenshot.spec.ts` の架空データから生成しています。
 

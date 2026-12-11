@@ -20,7 +20,7 @@ try {
     $env:CGO_ENABLED='0'; $env:GOOS='linux'; $env:GOARCH='arm64'
     New-Item -ItemType Directory -Force "$repo/artifacts/ncc/bin" | Out-Null
     & $Go build -trimpath -ldflags $recorderLdflags -o "$repo/artifacts/ncc/bin/ncc" ./cmd/ncc; Check
-    & $Go version -m "$repo/artifacts/ncc/bin/ncc" | Out-File -Encoding utf8 "$repo/artifacts/ncc/build-info.txt"
+    & $Go version -m ../artifacts/ncc/bin/ncc | Out-File -Encoding utf8 "$repo/artifacts/ncc/build-info.txt"; Check
 } finally { Remove-Item Env:GOOS,Env:GOARCH,Env:CGO_ENABLED -ErrorAction SilentlyContinue; Pop-Location }
 python "$repo/tools/verify-recorder-artifacts.py" --binary "$repo/artifacts/ncc/bin/ncc"
 Check

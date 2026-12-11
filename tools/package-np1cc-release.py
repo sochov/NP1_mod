@@ -19,6 +19,8 @@ from full_install_contract import missing_full_install_files
 ROOT = Path(__file__).resolve().parents[1]
 ALLOWED_ROOTS = {'bin', 'experimental', 'licenses', 'plate', 'systemd', 'tools', 'vpn'}
 ALLOWED_FILES = {'LICENSE', 'THIRD_PARTY_LICENSES.md', 'SHA256SUMS', 'build-info.txt', 'dependency-inventory.json'}
+PRIVATE_DIRS = {'docs_private', 'resources', 'tmp'}
+PRIVATE_SUFFIXES = {'.dump', '.gpx', '.jks', '.key', '.keystore', '.log', '.mov', '.mp4', '.nmea', '.p12', '.pcap', '.pem', '.pfx'}
 
 
 def sha(data: bytes) -> str:
@@ -38,6 +40,8 @@ def staged_files(bundle: Path) -> list[tuple[PurePosixPath, Path]]:
         relative = PurePosixPath(filename)
         if (not separator or not re.fullmatch('[0-9a-f]{64}', digest) or not relative.parts
                 or relative.is_absolute() or '..' in relative.parts or '\\' in filename
+                or relative.suffix.lower() in PRIVATE_SUFFIXES or PRIVATE_DIRS.intersection(filename.lower().split('/'))
+                or relative.name.lower() == '.env' or relative.name.lower().startswith('.env.')
                 or (relative.parts[0] not in ALLOWED_ROOTS and filename not in ALLOWED_FILES)):
             raise ValueError(f'Unexpected bundle file: {filename}')
         path = bundle.joinpath(*relative.parts)
@@ -45,6 +49,12 @@ def staged_files(bundle: Path) -> list[tuple[PurePosixPath, Path]]:
             raise ValueError(f'Unexpected bundle file type: {filename}')
         if sha(path.read_bytes()) != digest:
             raise ValueError(f'Bundle checksum mismatch: {filename}')
+        if filename == 'build-info.txt':
+            info = path.read_text(encoding='utf-8-sig')
+            header = info.partition('\n')[0]
+            if not re.fullmatch(r'(?:\.\./)?artifacts/ncc/bin/ncc: go\S+', header) or re.search(
+                    r'(?<!\w)[A-Za-z]:[/\\]|/(?:home|Users|mnt)/[^/\s]+/', info):
+                raise ValueError('Build information contains a host path or has an unexpected format. Rebuild the bundle.')
         files.append((relative, path))
     files.append((PurePosixPath('SHA256SUMS'), bundle / 'SHA256SUMS'))
     return files

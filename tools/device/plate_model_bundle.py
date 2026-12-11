@@ -8,6 +8,7 @@ from pathlib import Path
 
 
 DOCUMENTS = ("model-manifest.json", "README.md", "LICENSING.md", "ONNX_RUNTIME_LICENSE.txt", "PPOCR_MODEL_CARD.md")
+OPTIONAL_NOTICES = ("LICENSE", "ALPR_DATA_LICENSE.txt", "LIPLA_MIT_LICENSE.txt", "SOURCE.txt", "UPSTREAM_LICENSING.md")
 
 
 def model_sources(directory: Path) -> dict[str, Path]:
@@ -20,6 +21,7 @@ def model_sources(directory: Path) -> dict[str, Path]:
         if not re.fullmatch(r"[a-f0-9]{64}", digest) or hashlib.sha256((directory / name).read_bytes()).hexdigest() != digest:
             raise ValueError(f"Model manifest SHA-256 mismatch: {name}")
     sources = {name: directory / name for name in (*files, *DOCUMENTS)}
+    sources.update((name, directory / name) for name in OPTIONAL_NOTICES if (directory / name).is_file())
     notices = directory / "notices"
     if notices.is_dir():
         sources.update((f"notices/{p.name}", p) for p in sorted(notices.iterdir()) if p.is_file())

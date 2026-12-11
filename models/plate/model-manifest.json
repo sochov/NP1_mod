@@ -107,5 +107,5 @@
     "gpu_models": "ppocrv6s_r4_w128.tflite / ppocrv6s_r4_w256.tflite: the same weights as fixed-width float32 TFLite for the OpenCL GPU delegate (tools/plate/gpu/convert_rec_tflite.sh --attention)"
   },
   "serial_check_model": "ppocrv6_rec_np1_int8.onnx (upstream INT8 PP-OCRv6, fastMaxInputWidth 128) with ppocrv6_rec.onnx as fall-back, used only for the serial-number check (textOcr.numberModel); ppocrv6_rec_np1_w8.mnn is not used by this configuration",
-  "evaluation": "Fixed 182-plate replay: 147/182 correctly registered (80.8%), 0 wrong registrations; fixed frame/model hashes recorded in docs_private/plate-tracking-single-frame-ensemble-20261127.md."
+  "evaluation": "Fixed 182-plate replay: 147/182 correctly registered (80.8%), 0 wrong registrations."
 }

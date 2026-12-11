@@ -18,6 +18,9 @@
 *.pem
 *.key
 *.pfx
+*.p12
+*.jks
+*.keystore
 *.log
 *.dump
 __pycache__/
