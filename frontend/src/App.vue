@@ -18,6 +18,7 @@ import NativeSettings from './components/NativeSettings.vue'
 import NativeOperations from './components/NativeOperations.vue'
 import OTASettings from './components/OTASettings.vue'
 import NP1CCUpdate from './components/NP1CCUpdate.vue'
+import NP1CCUpdateNotice from './components/NP1CCUpdateNotice.vue'
 import CellularPage from './components/CellularPage.vue'
 import WifiAPPage from './components/WifiAPPage.vue'
 import TailscaleSettings from './components/TailscaleSettings.vue'
@@ -304,6 +305,7 @@ onUnmounted(()=>{
  <main class="main-content" :class="{stage}"><nav v-if="page==='system'" class="system-tabs" aria-label="システム設定"><button v-for="tab in systemTabs" :key="tab.id" :class="{active:systemSection===tab.id}" :aria-current="systemSection===tab.id?'page':undefined" @click="go(tab.id==='overview'?'system':'system/'+tab.id)">{{tab.label}}</button></nav>
  <div v-if="error" class="banner error" role="alert"><CircleHelp :size="17"/><span>{{error}}</span><button class="icon-button" @click="error=''" aria-label="通知を閉じる"><X :size="15"/></button></div><div v-if="notice" class="banner success" role="status"><Check :size="17"/>{{notice}}</div>
 
+ <NP1CCUpdateNotice v-if="view!=='settings'" @open="go('system/settings')"/>
  <template v-if="page==='dashboard'"><Dashboard :summary="summary" :phone="shell==='mobile'" @navigate="go"/></template>
 
  <template v-else-if="page==='internet'"><CellularPage :summary="summary" @refresh="refresh"/></template>

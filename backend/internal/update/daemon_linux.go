@@ -42,27 +42,29 @@ type queued struct {
 }
 
 type state struct {
-	Settings    settings   `json:"settings"`
-	Current     string     `json:"current"`
-	Highest     string     `json:"highest,omitempty"`
-	LastChecked *time.Time `json:"lastChecked,omitempty"`
-	NextCheck   time.Time  `json:"nextCheck"`
-	Result      string     `json:"result,omitempty"`
-	Message     string     `json:"message,omitempty"`
-	Latest      *candidate `json:"latest,omitempty"`
-	Pending     *queued    `json:"pending,omitempty"`
-	FailedSHA   string     `json:"failedSha,omitempty"`
+	Settings    settings    `json:"settings"`
+	Current     string      `json:"current"`
+	Highest     string      `json:"highest,omitempty"`
+	LastChecked *time.Time  `json:"lastChecked,omitempty"`
+	NextCheck   time.Time   `json:"nextCheck"`
+	Result      string      `json:"result,omitempty"`
+	Message     string      `json:"message,omitempty"`
+	Latest      *candidate  `json:"latest,omitempty"`
+	Candidates  []candidate `json:"candidates,omitempty"`
+	Pending     *queued     `json:"pending,omitempty"`
+	FailedSHA   string      `json:"failedSha,omitempty"`
 }
 
 type status struct {
-	Settings       settings   `json:"settings"`
-	Current        string     `json:"current"`
-	Latest         *candidate `json:"latest,omitempty"`
-	PendingVersion string     `json:"pendingVersion,omitempty"`
-	LastChecked    *time.Time `json:"lastChecked,omitempty"`
-	Phase          string     `json:"phase,omitempty"`
-	Result         string     `json:"result,omitempty"`
-	Message        string     `json:"message,omitempty"`
+	Settings       settings    `json:"settings"`
+	Current        string      `json:"current"`
+	Latest         *candidate  `json:"latest,omitempty"`
+	Candidates     []candidate `json:"candidates,omitempty"`
+	PendingVersion string      `json:"pendingVersion,omitempty"`
+	LastChecked    *time.Time  `json:"lastChecked,omitempty"`
+	Phase          string      `json:"phase,omitempty"`
+	Result         string      `json:"result,omitempty"`
+	Message        string      `json:"message,omitempty"`
 }
 
 type daemon struct {
@@ -86,7 +88,7 @@ func validMode(mode string) bool {
 
 func (d *daemon) statusLocked() status {
 	s := d.state
-	view := status{Settings: s.Settings, Current: s.Current, Latest: s.Latest, LastChecked: s.LastChecked, Phase: d.phase, Result: s.Result, Message: s.Message}
+	view := status{Settings: s.Settings, Current: s.Current, Latest: s.Latest, Candidates: s.Candidates, LastChecked: s.LastChecked, Phase: d.phase, Result: s.Result, Message: s.Message}
 	if s.Pending != nil {
 		view.PendingVersion = s.Pending.Version
 	}
@@ -161,7 +163,10 @@ func (d *daemon) handler() http.Handler {
 	})
 	for _, action := range []string{"check", "apply"} {
 		mux.HandleFunc("POST /update/"+action, func(w http.ResponseWriter, r *http.Request) {
-			if !readRequest(w, r, &struct{}{}) {
+			var request struct {
+				Version string `json:"version"`
+			}
+			if !readRequest(w, r, &request) || request.Version != "" && (action != "apply" || !stableTag.MatchString("v"+request.Version)) {
 				updateError(w, http.StatusBadRequest, "更新操作の入力が不正です")
 				return
 			}
@@ -171,26 +176,30 @@ func (d *daemon) handler() http.Handler {
 				updateError(w, http.StatusConflict, "更新処理を実行中です")
 				return
 			}
-			d.startLocked(action)
+			if request.Version != "" && d.state.Pending != nil && d.state.Pending.Version != request.Version {
+				updateError(w, http.StatusConflict, "別の版が予約済みです。予約を取り消してから更新してください")
+				return
+			}
+			d.startLocked(action, request.Version)
 			updateReply(w, http.StatusAccepted, d.statusLocked())
 		})
 	}
 	return mux
 }
 
-func (d *daemon) startLocked(action string) {
+func (d *daemon) startLocked(action, version string) {
 	d.phase = "checking"
 	if action == "boot" || action == "apply" && d.state.Pending != nil {
 		d.phase = "applying"
 	}
-	go d.run(action, d.state)
+	go d.run(action, version, d.state)
 }
 
 func (d *daemon) tick() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if action := scheduledAction(d.state, d.phase, d.boot, time.Now()); action != "" {
-		d.startLocked(action)
+		d.startLocked(action, "")
 	}
 }
 
@@ -213,10 +222,10 @@ func (d *daemon) setPhase(phase string) {
 	d.mu.Unlock()
 }
 
-func (d *daemon) run(action string, next state) {
+func (d *daemon) run(action, version string, next state) {
 	ctx, cancel := context.WithTimeout(context.Background(), 9*time.Minute)
 	defer cancel()
-	err := d.runJob(ctx, action, &next)
+	err := d.runJob(ctx, action, version, &next)
 	if err != nil {
 		next.Result, next.Message = "error", err.Error()
 		if errors.Is(err, errNoWiFi) {
@@ -237,7 +246,7 @@ func (d *daemon) run(action string, next state) {
 	d.phase = ""
 }
 
-func (d *daemon) runJob(ctx context.Context, action string, next *state) error {
+func (d *daemon) runJob(ctx context.Context, action, version string, next *state) error {
 	current, err := d.dev.installedVersion(ctx)
 	if err != nil {
 		return err
@@ -260,28 +269,42 @@ func (d *daemon) runJob(ctx context.Context, action string, next *state) error {
 		next.NextCheck = now.Add(checkInterval)
 	}
 	next.Result, next.Message = "current", "利用できる新しいバージョンはありません"
-	if len(list) == 0 {
-		return nil
+	collect := action == "check" || action == "auto" && next.Settings.Mode == modeCheck
+	if collect {
+		next.Candidates = nil
+	}
+	if version != "" {
+		list = slices.DeleteFunc(list, func(release githubRelease) bool { return release.Tag != "v"+version })
+		if len(list) == 0 {
+			return errors.New("選んだバージョンの更新は見つかりません")
+		}
 	}
 	for _, release := range list {
 		item, err := releaseCandidate(ctx, d.fetch, d.key, d.repo, wifiOnly, release)
 		if err != nil {
-			return err
+			if len(next.Candidates) == 0 || !collect {
+				return err
+			}
+			break
 		}
 		if item.Reason == "" {
 			if err := d.compatible(item.meta, next); err != nil {
 				item.Reason = err.Error()
 			}
 		}
-		if next.Latest == nil || item.Reason == "" {
+		if next.Latest == nil || next.Latest.Reason != "" && item.Reason == "" {
 			next.Latest = &item
 		}
 		if item.Reason != "" {
+			if version != "" {
+				return errors.New(item.Reason)
+			}
 			continue
 		}
 		next.Result, next.Message = "available", "適用できる更新があります"
-		if action != "apply" && (action != "auto" || next.Settings.Mode == modeCheck) {
-			return nil
+		if collect {
+			next.Candidates = append(next.Candidates, item)
+			continue
 		}
 		d.setPhase("downloading")
 		if err := d.dev.stage(ctx, d.fetch, wifiOnly, item); err != nil {
@@ -296,7 +319,9 @@ func (d *daemon) runJob(ctx context.Context, action string, next *state) error {
 		}
 		return d.apply(ctx, next, pending)
 	}
-	next.Result, next.Message = "manual", next.Latest.Reason
+	if next.Latest != nil && next.Latest.Reason != "" {
+		next.Result, next.Message = "manual", next.Latest.Reason
+	}
 	return nil
 }
 
@@ -349,6 +374,7 @@ func (d *daemon) apply(ctx context.Context, next *state, pending queued) error {
 	}
 	next.Current, next.Highest = m.Version, m.Version
 	next.Latest, next.FailedSHA = nil, ""
+	next.Candidates = nil
 	next.Result, next.Message = "updated", "更新を適用しました"
 	next.NextCheck = time.Now().Add(checkInterval)
 	return nil

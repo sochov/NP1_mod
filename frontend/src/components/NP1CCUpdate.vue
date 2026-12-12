@@ -2,28 +2,19 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { RefreshCw } from '@lucide/vue'
 import { api, bytes, date } from '../services/api'
-
-type Mode = 'immediate' | 'next-boot' | 'check' | 'off'
-type Settings = { mode: Mode; allow4G: boolean }
-type Status = {
-  settings: Settings
-  current: string
-  latest?: { version: string; notes?: string; size?: number; reason?: string }
-  pendingVersion?: string
-  lastChecked?: string
-  phase?: 'checking' | 'downloading' | 'applying'
-  result?: string
-  message?: string
-}
-
-const endpoint = '/system/np1cc-update'
+import { updateEndpoint as endpoint, type UpdateSettings as Settings, type UpdateStatus as Status } from '../services/np1cc-update'
 const labels = { checking: '更新を確認中', downloading: 'ダウンロード中', applying: '更新を適用中' }
 const status = ref<Status>()
 const draft = ref<Settings>({ mode: 'check', allow4G: false })
 const error = ref('')
 const changing = ref(false)
-const confirming = ref(false)
+const confirming = ref('')
 const waitingForWeb = ref(false)
+const selectedVersion = ref('')
+const candidates = computed(() => status.value?.candidates ?? (status.value?.latest && !status.value.latest.reason ? [status.value.latest] : []))
+const selected = computed(() => candidates.value.find(item => item.version === selectedVersion.value))
+const target = computed(() => selected.value ?? status.value?.latest)
+const applyVersion = computed(() => status.value?.pendingVersion ?? selected.value?.version)
 const dirty = computed(() => !!status.value && (draft.value.mode !== status.value.settings.mode || draft.value.allow4G !== status.value.settings.allow4G))
 const busy = computed(() => changing.value || !!status.value?.phase)
 let polling: ReturnType<typeof setInterval> | undefined
@@ -34,6 +25,8 @@ function readStatus(value: Status, resetDraft = false) {
   if (!value.settings || typeof value.current !== 'string') throw new Error('更新サービスの応答を確認できません')
   if (resetDraft || !dirty.value) draft.value = { ...value.settings }
   status.value = value
+  if (value.pendingVersion) selectedVersion.value = value.pendingVersion
+  else if (!selected.value) selectedVersion.value = candidates.value[0]?.version ?? ''
   waitingForWeb.value = false
 }
 
@@ -53,14 +46,17 @@ async function load() {
 
 async function submit(action: 'save' | 'check' | 'apply') {
   if (busy.value) return
-  confirming.value = false
+  const version = confirming.value
+  if (action === 'apply' && (!version || version !== applyVersion.value)) return
+  confirming.value = ''
   changing.value = true
   requestGeneration++
   error.value = ''
   try {
     const value = action === 'save'
       ? await api<Status>(endpoint, 'PUT', draft.value)
-      : await api<Status>(`${endpoint}/${action}`, 'POST', {})
+      : await api<Status>(`${endpoint}/${action}`, 'POST',
+        action === 'apply' && status.value?.candidates ? { version } : {})
     readStatus(value, action === 'save')
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '操作に失敗しました'
@@ -97,19 +93,24 @@ onUnmounted(() => clearInterval(polling))
         </label>
         <button class="secondary" :disabled="!dirty || busy" @click="submit('save')">更新設定を保存</button>
         <p class="muted">最終確認 {{ date(status.lastChecked) }}</p>
-        <p v-if="status.latest">候補 v{{ status.latest.version }}<template v-if="status.latest.size"> · {{ bytes(status.latest.size) }}</template></p>
-        <p v-if="status.latest?.reason">{{ status.latest.reason }}</p>
-        <details v-if="status.latest?.notes"><summary>変更内容</summary><p class="update-notes">{{ status.latest.notes }}</p></details>
+        <label v-if="candidates.length && !status.pendingVersion">更新するバージョン
+          <select v-model="selectedVersion" :disabled="busy || !!confirming">
+            <option v-for="candidate in candidates" :key="candidate.version" :value="candidate.version">v{{ candidate.version }}</option>
+          </select>
+        </label>
+        <p v-if="target">候補 v{{ target.version }}<template v-if="target.size"> · {{ bytes(target.size) }}</template></p>
+        <p v-if="target?.reason">{{ target.reason }}</p>
+        <details v-if="target?.notes"><summary>変更内容</summary><p class="update-notes">{{ target.notes }}</p></details>
         <p v-if="status.pendingVersion">v{{ status.pendingVersion }} をダウンロード済みです。</p>
         <p v-if="waitingForWeb || status.phase || status.message" role="status">{{ waitingForWeb ? '管理画面の再接続を待っています' : status.phase ? labels[status.phase] : status.message }}</p>
         <div class="update-actions">
           <button class="secondary" :disabled="busy || dirty" @click="submit('check')">更新を確認</button>
-          <button class="primary" :disabled="busy || dirty" @click="confirming = true">即時更新を実行</button>
+          <button class="primary" :disabled="busy || dirty || !applyVersion" @click="confirming = applyVersion ?? ''">即時更新を実行</button>
         </div>
         <div v-if="confirming" class="update-actions">
-          <p>更新中は管理画面とライブ表示が一時切断します。本体の電源を維持してください。</p>
-          <button class="secondary" @click="confirming = false">キャンセル</button>
-          <button class="primary" :disabled="busy" @click="submit('apply')">更新を開始</button>
+          <p>v{{ confirming }} に更新します。更新中は管理画面とライブ表示が一時切断します。本体の電源を維持してください。</p>
+          <button class="secondary" @click="confirming = ''">キャンセル</button>
+          <button class="primary" :disabled="busy || confirming !== applyVersion" @click="submit('apply')">更新を開始</button>
         </div>
       </template>
       <p v-else role="status">NP1CC 更新サービスの接続を確認しています。未導入の場合は初回設定が必要です。</p>
