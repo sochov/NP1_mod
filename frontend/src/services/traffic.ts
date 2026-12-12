@@ -26,7 +26,12 @@ async function refresh(){
 function refreshVisible(){
  if(document.hidden)return
  now.value=Date.now()
- void refresh()
+ return refresh()
+}
+export function refreshTrafficNow(){
+ inflight?.abort()
+ inflight=undefined
+ return refreshVisible()
 }
 export function useTraffic(summary:()=>Summary){
  const observation=computed(()=>{const a=latest.value,b=summary().usage;if(!a)return b;if(!b)return a;return (Date.parse(a.data?.sampledAt||a.observedAt)||0)>=(Date.parse(b.data?.sampledAt||b.observedAt)||0)?a:b})

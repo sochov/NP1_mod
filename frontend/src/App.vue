@@ -26,6 +26,7 @@ import GPSDetails from './components/GPSDetails.vue'
 import {nativePages} from './services/native'
 import {navLayout,dashboardMode} from './services/preferences'
 import { api, bytes, date, setCSRF, type FileEntry, type Settings, type Summary } from './services/api'
+import {refreshTrafficNow} from './services/traffic'
 import {mapThemes,mapViews,mapPreferences,type MapTheme,type MapView} from './services/vector-style'
 
 const nav=[{id:'dashboard',label:'ダッシュボード',icon:LayoutDashboard,hint:'走行・通信・本体の状態'},{id:'internet',label:'4G',icon:Globe2,group:'NETWORK',hint:'回線・APN・通信量'},{id:'wifi',label:'Wi-Fi / AP',icon:Wifi,hint:'Wi-Fi接続とホットスポット'},{id:'vpn',label:'Tailscale',icon:ShieldCheck,hint:'遠隔アクセス'},{id:'camera',label:'ライブ',icon:Camera,group:'DRIVE RECORDER',hint:'カメラのライブ映像'},{id:'recordings',label:'ドラレコ再生',icon:Video,hint:'録画を日時から再生'},{id:'trips',label:'走行履歴',icon:Map,hint:'距離・経路・電波マップ'},{id:'plates',label:'ナンバー',icon:ScanLine,hint:'ナンバー認識の記録と条件'},{id:'native',label:'純正設定',icon:Settings2,group:'MANAGE',hint:'NP1本体の設定とAlexa'},{id:'system',label:'システム',icon:Monitor,hint:'本体・LED・バックアップなど'}]
@@ -77,6 +78,7 @@ let events:EventSource|undefined,reconnect:ReturnType<typeof setTimeout>|undefin
 let monitor:ReturnType<typeof setInterval>|undefined
 let summaryRequest:AbortController|undefined,sessionRequest:AbortController|undefined
 let lastSummaryStarted=-Infinity,lastEventAt=0,settingsLoaded=false
+const manualRefreshing=ref(false)
 
 const uptime=computed(()=>{const n=summary.value.uptime?.data;if(typeof n!=='number')return '—';const h=Math.floor(n/3600),m=Math.floor(n%3600/60);return h>=24?`${Math.floor(h/24)}日 ${h%24}時間`:`${h}時間 ${m}分`})
 const traffic=computed(()=>summary.value.traffic?.data as {interface:string;rxBytes:string;txBytes:string}[]|undefined)
@@ -112,6 +114,7 @@ async function refresh(){
   if(request.signal.aborted||summaryRequest!==request)return
   summary.value=value
   connected.value=true
+  return true
  }catch(e){
   if(summaryRequest!==request)return
   if(message(e).startsWith('401:'))endSession()
@@ -167,13 +170,10 @@ async function openEvents(){
   if(sessionRequest===request)sessionRequest=undefined
  }
 }
-function checkUpdates(resumed=false){
- if(!logged.value||document.hidden)return
- const now=Date.now()
- if(resumed||now-lastSummaryStarted>=summaryFallbackMs)void refresh()
- if(events&&now-lastEventAt>=eventSilenceMs){
+function checkEventStream(resumed:boolean){
+ if(events&&Date.now()-lastEventAt>=eventSilenceMs){
   closeEventStream()
-  retryEvents()
+  if(!resumed)retryEvents()
  }
  if(resumed){
   clearTimeout(reconnect)
@@ -181,7 +181,27 @@ function checkUpdates(resumed=false){
  }
  if(!reconnect)void openEvents()
 }
+function checkUpdates(resumed=false){
+ if(!logged.value||document.hidden)return
+ if(resumed||Date.now()-lastSummaryStarted>=summaryFallbackMs)void refresh()
+ checkEventStream(resumed)
+}
 function resumeUpdates(){checkUpdates(true)}
+async function refreshFromToolbar(){
+ if(!logged.value||manualRefreshing.value)return
+ manualRefreshing.value=true
+ try{
+  summaryRequest?.abort()
+  summaryRequest=undefined
+  sessionRequest?.abort()
+  sessionRequest=undefined
+  checkEventStream(true)
+  const [updated]=await Promise.all([refresh(),refreshTrafficNow()])
+  if(updated&&logged.value)notice.value='本体の状態を更新しました'
+ }finally{
+  manualRefreshing.value=false
+ }
+}
 async function startUpdates(){
  if(logged.value)return
  logged.value=true
@@ -274,13 +294,13 @@ onUnmounted(()=>{
 <div v-if="booting" class="boot"><span class="brand-mark">N</span><p>Control Center を開いています</p></div>
 <div v-else-if="!logged" class="boot"><span class="brand-mark">N</span><p>端末への接続を確認しています</p><button class="secondary" @click="startUpdates">再接続</button></div>
 <div v-else class="app-shell" :class="'shell-'+shell">
- <aside v-if="shell==='side'" class="sidebar"><div class="brand"><span class="brand-mark" aria-hidden="true">N</span><span class="brand-name">NP1<small>Control Center</small></span></div><nav aria-label="メインメニュー"><template v-for="n in nav" :key="n.id"><span v-if="n.group" class="nav-group">{{n.group}}</span><a :href="'#'+n.id" :class="{active:page===n.id}" :aria-current="page===n.id?'page':undefined" @click.prevent="go(n.id)"><component :is="n.icon" :size="18"/><span>{{n.label}}</span></a></template></nav><div class="sidebar-bottom"><div class="sidebar-status"><span class="connection" :class="{offline:!connected}" :title="connected?'実機データ受信中':'実機との接続を確認中'"><i></i><span>{{connected?'実機データ受信中':'実機との接続を確認中'}}</span></span><span class="connection" :class="{offline:summary.tailscale?.data?.online!==true}"><i></i><span>Tailscale {{summary.tailscale?.data?.online===true?'接続済み':summary.tailscale?.data?.backendState==='NeedsLogin'?'認証待ち':summary.tailscale?.data?.online===false?'未接続':'状態未取得'}}</span></span></div><div class="sidebar-tools"><button class="icon-button" @click="navLayout='top'" aria-label="メニューを上部に表示" title="メニューを上部に表示"><PanelTop :size="17"/></button><button class="icon-button" @click="switchDashboard" :aria-label="dashboardSwitch" :title="dashboardSwitch"><LayoutGrid v-if="dashboardMode==='overview'" :size="17"/><MapPinned v-else :size="17"/></button><button class="icon-button" @click="refresh" aria-label="状態を更新" title="状態を更新"><RefreshCw :size="17"/></button></div></div></aside>
+ <aside v-if="shell==='side'" class="sidebar"><div class="brand"><span class="brand-mark" aria-hidden="true">N</span><span class="brand-name">NP1<small>Control Center</small></span></div><nav aria-label="メインメニュー"><template v-for="n in nav" :key="n.id"><span v-if="n.group" class="nav-group">{{n.group}}</span><a :href="'#'+n.id" :class="{active:page===n.id}" :aria-current="page===n.id?'page':undefined" @click.prevent="go(n.id)"><component :is="n.icon" :size="18"/><span>{{n.label}}</span></a></template></nav><div class="sidebar-bottom"><div class="sidebar-status"><span class="connection" :class="{offline:!connected}" :title="connected?'実機データ受信中':'実機との接続を確認中'"><i></i><span>{{connected?'実機データ受信中':'実機との接続を確認中'}}</span></span><span class="connection" :class="{offline:summary.tailscale?.data?.online!==true}"><i></i><span>Tailscale {{summary.tailscale?.data?.online===true?'接続済み':summary.tailscale?.data?.backendState==='NeedsLogin'?'認証待ち':summary.tailscale?.data?.online===false?'未接続':'状態未取得'}}</span></span></div><div class="sidebar-tools"><button class="icon-button" @click="navLayout='top'" aria-label="メニューを上部に表示" title="メニューを上部に表示"><PanelTop :size="17"/></button><button class="icon-button" @click="switchDashboard" :aria-label="dashboardSwitch" :title="dashboardSwitch"><LayoutGrid v-if="dashboardMode==='overview'" :size="17"/><MapPinned v-else :size="17"/></button><button class="icon-button" @click="refreshFromToolbar" :disabled="manualRefreshing" :aria-busy="manualRefreshing" aria-label="状態を更新" title="状態を更新"><RefreshCw :size="17"/></button></div></div></aside>
  <div class="workspace">
  <header v-if="shell==='top'" ref="topnav" class="topnav" :class="'fold-'+fold"><div class="brand"><span class="brand-mark" aria-hidden="true">N</span><span class="brand-name">NP1<small>Control Center</small></span></div>
   <nav aria-label="メインメニュー"><template v-for="item in topItems" :key="item.id"><a v-if="!item.items" :href="'#'+item.id" :class="{active:page===item.id,'group-start':item.start}" :aria-current="page===item.id?'page':undefined" @click.prevent="go(item.id)"><component :is="item.icon" :size="17"/><span>{{item.label}}</span></a><div v-else class="topnav-group" :class="{open:menu===item.id,'group-start':item.start}" @mouseenter="hoverMenu(item.id)" @mouseleave="hoverMenu('')"><button type="button" :class="{active:item.items.some(child=>child.id===page)}" :aria-expanded="menu===item.id" aria-haspopup="true" @click="toggleMenu(item.id)"><component :is="item.icon" :size="17"/><span>{{item.label}}</span><ChevronDown class="topnav-caret" :size="14"/></button><div v-if="menu===item.id" class="topnav-menu"><div><a v-for="child in item.items" :key="child.id" :href="'#'+child.id" :class="{active:page===child.id}" :aria-current="page===child.id?'page':undefined" @click.prevent="go(child.id)"><component :is="child.icon" :size="19"/><span class="nav-text"><strong>{{child.label}}</strong><small>{{child.hint}}</small></span></a></div></div></div></template></nav>
-  <div class="topnav-tools"><span class="connection" :class="{offline:!connected}" :title="connected?'実機データ受信中':'実機との接続を確認中'"><i></i><span>{{connected?'実機データ受信中':'実機との接続を確認中'}}</span></span><button class="icon-button" @click="navLayout='side'" aria-label="メニューを左側に表示" title="メニューを左側に表示"><PanelLeft :size="17"/></button><button class="icon-button" @click="switchDashboard" :aria-label="dashboardSwitch" :title="dashboardSwitch"><LayoutGrid v-if="dashboardMode==='overview'" :size="17"/><MapPinned v-else :size="17"/></button><button class="icon-button" @click="refresh" aria-label="状態を更新" title="状態を更新"><RefreshCw :size="17"/></button></div>
+  <div class="topnav-tools"><span class="connection" :class="{offline:!connected}" :title="connected?'実機データ受信中':'実機との接続を確認中'"><i></i><span>{{connected?'実機データ受信中':'実機との接続を確認中'}}</span></span><button class="icon-button" @click="navLayout='side'" aria-label="メニューを左側に表示" title="メニューを左側に表示"><PanelLeft :size="17"/></button><button class="icon-button" @click="switchDashboard" :aria-label="dashboardSwitch" :title="dashboardSwitch"><LayoutGrid v-if="dashboardMode==='overview'" :size="17"/><MapPinned v-else :size="17"/></button><button class="icon-button" @click="refreshFromToolbar" :disabled="manualRefreshing" :aria-busy="manualRefreshing" aria-label="状態を更新" title="状態を更新"><RefreshCw :size="17"/></button></div>
  </header>
- <header v-if="shell==='mobile'" class="mobile-toolbar"><span class="brand-mark" aria-hidden="true">N</span><strong class="mobile-title">{{entry(page)?.label}}</strong><span class="connection" :class="{offline:!connected}" :title="connected?'実機データ受信中':'実機との接続を確認中'"><i></i>{{connected?'受信中':'確認中'}}</span><button class="icon-button" @click="switchDashboard" :aria-label="dashboardSwitch" :title="dashboardSwitch"><LayoutGrid v-if="dashboardMode==='overview'" :size="18"/><MapPinned v-else :size="18"/></button><button class="icon-button" @click="refresh" aria-label="状態を更新"><RefreshCw :size="18"/></button></header>
+ <header v-if="shell==='mobile'" class="mobile-toolbar"><span class="brand-mark" aria-hidden="true">N</span><strong class="mobile-title">{{entry(page)?.label}}</strong><span class="connection" :class="{offline:!connected}" :title="connected?'実機データ受信中':'実機との接続を確認中'"><i></i>{{connected?'受信中':'確認中'}}</span><button class="icon-button" @click="switchDashboard" :aria-label="dashboardSwitch" :title="dashboardSwitch"><LayoutGrid v-if="dashboardMode==='overview'" :size="18"/><MapPinned v-else :size="18"/></button><button class="icon-button" @click="refreshFromToolbar" :disabled="manualRefreshing" :aria-busy="manualRefreshing" aria-label="状態を更新"><RefreshCw :size="18"/></button></header>
  <main class="main-content" :class="{stage}"><nav v-if="page==='system'" class="system-tabs" aria-label="システム設定"><button v-for="tab in systemTabs" :key="tab.id" :class="{active:systemSection===tab.id}" :aria-current="systemSection===tab.id?'page':undefined" @click="go(tab.id==='overview'?'system':'system/'+tab.id)">{{tab.label}}</button></nav>
  <div v-if="error" class="banner error" role="alert"><CircleHelp :size="17"/><span>{{error}}</span><button class="icon-button" @click="error=''" aria-label="通知を閉じる"><X :size="15"/></button></div><div v-if="notice" class="banner success" role="status"><Check :size="17"/>{{notice}}</div>
 

@@ -5,7 +5,7 @@ const time=Date.parse('2026-11-11T08:00:00Z')
 type ResponseMode='online'|'offline'|'waiting'
 
 async function open(page:Page,initialMode:ResponseMode='online'){
- const state={carrier:'Fixture Carrier',summary:initialMode,traffic:initialMode,session:initialMode,sessionReads:0}
+ const state={carrier:'Fixture Carrier',monthRX:'3000000000',summary:initialMode,traffic:initialMode,session:initialMode,sessionReads:0}
  await page.clock.install({time:new Date(time)})
  await page.clock.pauseAt(new Date(time))
  await page.addInitScript(()=>{
@@ -37,7 +37,7 @@ async function open(page:Page,initialMode:ResponseMode='online'){
   if(path.endsWith('/traffic/usage')){
    if(state.traffic==='offline')return route.abort()
    if(state.traffic==='waiting')return
-   const cellular={status:'available',monthRX:'3000000000',monthTX:'1000000000'}
+   const cellular={status:'available',monthRX:state.monthRX,monthTX:'1000000000'}
    const sampledAt=await page.evaluate(()=>new Date().toISOString())
    return route.fulfill({json:observe({networks:{cellular},sampledAt})})
   }
@@ -133,5 +133,36 @@ test.describe('live updates recover in the open tab',()=>{
   await expect(page.getByRole('heading',{name:'Fixture Carrier'})).toBeVisible()
   await expect(page.locator('.cellular-usage-foot')).toContainText('最終更新')
   await expect.poll(()=>page.evaluate(()=>(EventSource as unknown as {connections:number}).connections)).toBe(1)
+ })
+
+ test('the top-bar refresh replaces stalled requests and updates the current page',async({page})=>{
+  const state=await open(page)
+  await page.getByRole('button',{name:'メニューを上部に表示'}).click()
+  const refresh=page.locator('.topnav').getByRole('button',{name:'状態を更新',exact:true})
+  await expect(page.locator('.cellular-usage-month')).toContainText('4 GB')
+  const limit=page.getByRole('textbox',{name:'4Gの月間上限'})
+  await limit.fill('20.5')
+
+  state.summary='waiting'
+  state.traffic='waiting'
+  await Promise.all([
+   page.waitForRequest('**/api/v1/system/summary'),
+   page.waitForRequest('**/api/v1/traffic/usage'),
+   page.evaluate(()=>{
+    const stream=EventSource as unknown as {disconnect:()=>void}
+    window.dispatchEvent(new Event('pageshow'))
+    stream.disconnect()
+   }),
+  ])
+  state.summary='online'
+  state.traffic='online'
+  state.carrier='Refreshed Carrier'
+  state.monthRX='6000000000'
+  await refresh.click()
+  await expect(page.getByRole('heading',{name:'Refreshed Carrier'})).toBeVisible()
+  await expect(page.locator('.cellular-usage-month')).toContainText('7 GB')
+  await expect(page.getByText('本体の状態を更新しました',{exact:true})).toBeVisible()
+  await expect.poll(()=>state.sessionReads).toBe(2)
+  await expect(limit).toHaveValue('20.5')
  })
 })
