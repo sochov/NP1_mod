@@ -47,3 +47,52 @@ test('NP1CC update options and immediate apply are separate from stock OTA contr
     '/api/v1/system/np1cc-update', '/api/v1/system/np1cc-update/check', '/api/v1/system/np1cc-update/apply',
   ])
 })
+
+test('update notice remembers each dismissal and the picker applies only the selected release', async ({ page }) => {
+  test.skip(!reviewURL, 'Set NCC_UI_REVIEW_URL to an isolated static UI server.')
+  const older = { version: '0.8.5', notes: 'Fixture notes for 0.8.5' }
+  const newer = { version: '0.8.6', notes: 'Fixture notes for 0.8.6' }
+  const settings = { mode: 'check', allow4G: false }
+  let releases = [older]
+  const applied: unknown[] = []
+  await page.route('**/api/v1/**', async route => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    if (path.endsWith('/np1cc-update/apply')) {
+      applied.push(request.postDataJSON())
+      return route.fulfill({ status: 202, json: { current: '0.8.2', settings, phase: 'applying', candidates: releases } })
+    }
+    if (path.endsWith('/np1cc-update')) return route.fulfill({ json: { current: '0.8.2', settings, latest: releases[0], candidates: releases } })
+    if (path.endsWith('/events')) return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' })
+    if (path.endsWith('/auth/session')) return route.fulfill({ json: { csrf: 'fixture' } })
+    if (path.endsWith('/settings')) return route.fulfill({ json: { revision: 1, theme: 'light', locale: 'ja', favorites: [] } })
+    return route.fulfill({ json: {} })
+  })
+
+  await page.goto(`${reviewURL}/#system/routing`)
+  const notice = page.getByRole('complementary', { name: 'NP1CC 更新通知' })
+  await expect(notice.getByRole('status')).toHaveText('NP1CC v0.8.5 が利用できます')
+  await notice.getByRole('button', { name: '更新通知を閉じる' }).click()
+  await Promise.all([
+    page.waitForResponse('**/api/v1/system/np1cc-update'),
+    page.reload(),
+  ])
+  await expect(notice).toHaveCount(0)
+  releases = [newer, older]
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(notice.getByRole('status')).toHaveText('NP1CC v0.8.6 が利用できます')
+  await notice.getByRole('button', { name: '更新内容' }).click()
+
+  const panel = page.getByRole('region', { name: 'NP1 Control Center の更新' })
+  const selector = panel.getByLabel('更新するバージョン')
+  await expect(selector).toHaveValue('0.8.6')
+  await panel.getByText('変更内容', { exact: true }).click()
+  await expect(panel.getByText(newer.notes)).toBeVisible()
+  await selector.selectOption('0.8.5')
+  await expect(panel.getByText(older.notes)).toBeVisible()
+  await expect(panel.getByText(newer.notes)).toHaveCount(0)
+  await panel.getByRole('button', { name: '即時更新を実行' }).click()
+  await expect(panel.getByText('v0.8.5 に更新します。', { exact: false })).toBeVisible()
+  await panel.getByRole('button', { name: '更新を開始' }).click()
+  await expect.poll(() => applied).toEqual([{ version: '0.8.5' }])
+})

@@ -135,3 +135,19 @@ func TestStagingAndRecoveryUseVerifiedFiles(t *testing.T) {
 		t.Fatalf("lost interrupted transaction history: %+v %v", s, err)
 	}
 }
+func TestApplyRejectsInvalidVersionOrDifferentPendingVersion(t *testing.T) {
+	d := daemon{state: state{Pending: &queued{Version: "0.8.6"}}}
+	for _, test := range []struct {
+		body string
+		want int
+	}{
+		{`{"version":"v0.8.6"}`, http.StatusBadRequest},
+		{`{"version":"0.8.5"}`, http.StatusConflict},
+	} {
+		response := httptest.NewRecorder()
+		d.handler().ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/update/apply", strings.NewReader(test.body)))
+		if response.Code != test.want || d.phase != "" {
+			t.Fatalf("apply %s returned %d, phase %q; want %d and no job", test.body, response.Code, d.phase, test.want)
+		}
+	}
+}
