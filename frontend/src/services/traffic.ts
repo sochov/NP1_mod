@@ -4,20 +4,54 @@ import { api, type Observation, type Summary } from './api'
 export type NetworkUsage={interface?:string;todayRX:string|null;todayTX:string|null;monthRX:string|null;monthTX:string|null;rxBytesPerSecond:number|null;txBytesPerSecond:number|null;sampledAt:string|null;observedSince:string|null;status:string;speedStatus:string;active:boolean;stale:boolean}
 type Usage={networks?:{cellular?:NetworkUsage;wifi?:NetworkUsage};sampledAt?:string;stale?:boolean}
 const latest=ref<Observation<Usage|null>>(),failed=ref(false),now=ref(Date.now())
-let users=0,generation=0,inflight=false,timer:ReturnType<typeof setInterval>|undefined
+let users=0,inflight:AbortController|undefined,timer:ReturnType<typeof setInterval>|undefined
 async function refresh(){
  if(inflight||document.hidden||!users)return
- inflight=true;const current=generation
- try{const value=await api<Observation<Usage|null>>('/traffic/usage');if(current!==generation||!users)return;if(typeof value.status!=='string'||!('data' in value))return;latest.value=value;failed.value=false}catch{if(current===generation&&users)failed.value=true}finally{inflight=false}
+ const request=new AbortController()
+ inflight=request
+ const timeout=setTimeout(()=>request.abort(),8000)
+ try{
+  const value=await api<Observation<Usage|null>>('/traffic/usage','GET',undefined,true,request.signal)
+  if(inflight!==request||request.signal.aborted)return
+  if(typeof value.status!=='string'||!('data' in value))return
+  latest.value=value
+  failed.value=false
+ }catch{
+  if(inflight===request)failed.value=true
+ }finally{
+  clearTimeout(timeout)
+  if(inflight===request)inflight=undefined
+ }
 }
-function visible(){if(!document.hidden){now.value=Date.now();refresh()}}
+function refreshVisible(){
+ if(document.hidden)return
+ now.value=Date.now()
+ void refresh()
+}
 export function useTraffic(summary:()=>Summary){
  const observation=computed(()=>{const a=latest.value,b=summary().usage;if(!a)return b;if(!b)return a;return (Date.parse(a.data?.sampledAt||a.observedAt)||0)>=(Date.parse(b.data?.sampledAt||b.observedAt)||0)?a:b})
  const usage=computed<Usage|undefined>(()=>['available','stale'].includes(observation.value?.status)?observation.value?.data||undefined:undefined)
  const sampledAt=computed(()=>usage.value?.sampledAt||observation.value?.observedAt)
  const stale=computed(()=>!!(failed.value||usage.value?.stale||observation.value?.status==='stale'||(sampledAt.value&&now.value-Date.parse(sampledAt.value)>10000)))
- onMounted(()=>{if(users++===0){generation++;now.value=Date.now();refresh();timer=setInterval(()=>{now.value=Date.now();refresh()},2000);document.addEventListener('visibilitychange',visible)}})
- onUnmounted(()=>{if(--users===0){generation++;if(timer)clearInterval(timer);timer=undefined;document.removeEventListener('visibilitychange',visible);latest.value=undefined;failed.value=false}})
+ onMounted(()=>{
+  if(users++!==0)return
+  refreshVisible()
+  timer=setInterval(refreshVisible,2000)
+  document.addEventListener('visibilitychange',refreshVisible)
+  window.addEventListener('online',refreshVisible)
+  window.addEventListener('pageshow',refreshVisible)
+ })
+ onUnmounted(()=>{
+  if(--users!==0)return
+  clearInterval(timer)
+  document.removeEventListener('visibilitychange',refreshVisible)
+  window.removeEventListener('online',refreshVisible)
+  window.removeEventListener('pageshow',refreshVisible)
+  inflight?.abort()
+  inflight=undefined
+  latest.value=undefined
+  failed.value=false
+ })
  return {usage,sampledAt,stale,cellular:computed(()=>usage.value?.networks?.cellular),wifi:computed(()=>usage.value?.networks?.wifi)}
 }
 export function trafficInteger(value:unknown){return typeof value==='string'&&/^\d+$/.test(value)?BigInt(value):null}

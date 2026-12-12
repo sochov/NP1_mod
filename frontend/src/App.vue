@@ -71,7 +71,12 @@ const cameraViewer=ref<InstanceType<typeof CameraViewer>>()
 const dialog=ref<'logout'|'settings'|'camera'|''>(''),restoreFile=ref<Settings|null>(null),restoreFull=ref<any>(null),restoreDiff=ref<unknown>(),themeDraft=ref('system')
 const mapThemeDraft=ref<Record<MapView,MapTheme>>(mapPreferences())
 const mapThemesDirty=computed(()=>JSON.stringify(mapThemeDraft.value)!==JSON.stringify(mapPreferences(settings.value.mapThemes)))
-let events:EventSource|undefined,reconnect:ReturnType<typeof setTimeout>|undefined, backoff=2000
+// The server sends a refresh event every 10 seconds.
+const summaryFallbackMs=15000,eventSilenceMs=25000,liveRequestTimeoutMs=8000
+let events:EventSource|undefined,reconnect:ReturnType<typeof setTimeout>|undefined,backoff=2000
+let monitor:ReturnType<typeof setInterval>|undefined
+let summaryRequest:AbortController|undefined,sessionRequest:AbortController|undefined
+let lastSummaryStarted=-Infinity,lastEventAt=0,settingsLoaded=false
 
 const uptime=computed(()=>{const n=summary.value.uptime?.data;if(typeof n!=='number')return '—';const h=Math.floor(n/3600),m=Math.floor(n%3600/60);return h>=24?`${Math.floor(h/24)}日 ${h%24}時間`:`${h}時間 ${m}分`})
 const traffic=computed(()=>summary.value.traffic?.data as {interface:string;rxBytes:string;txBytes:string}[]|undefined)
@@ -83,11 +88,127 @@ const view=computed(()=>page.value==='system'&&systemSection.value!=='overview'?
 function selectRoute(id:string){const [requested,tab]=id.split('?')[0].split('/');const base=requested==='clients'?'wifi':requested==='traffic'?'internet':requested==='alexa'?'native':nativePages.some(p=>p.id===requested)?'native':requested;if(systemTabs.some(t=>t.id===base)&&base!=='overview'){page.value='system';systemSection.value=base}else if(base==='system'){page.value='system';systemSection.value=systemTabs.some(t=>t.id===tab)?tab!:'overview'}else{page.value=nav.some(n=>n.id===base)?base:'dashboard';systemSection.value='overview'}}
 function go(id:string){selectRoute(id);location.hash=page.value==='system'&&systemSection.value!=='overview'?'system/'+systemSection.value:page.value;menu.value=''}
 function message(e:unknown){return e instanceof Error?e.message:String(e)}
-async function refresh(){try{summary.value=await api<Summary>('/system/summary');connected.value=true;error.value=''}catch(e){connected.value=false;error.value=message(e);if(error.value.startsWith('401:')){logged.value=false;closeEvents();await stopCamera()}}}
-async function init(){await Promise.all([refresh(),api<Settings>('/settings').then(v=>{settings.value=v;themeDraft.value=v.theme;mapThemeDraft.value=mapPreferences(v.mapThemes)})]);openEvents();await loadPage()}
-function closeEvents(){events?.close();if(reconnect)clearTimeout(reconnect)}
-function openEvents(){closeEvents();if(!logged.value)return;events=new EventSource('/api/v1/events');events.addEventListener('refresh',()=>{backoff=2000;refresh()});events.onerror=()=>{connected.value=false;events?.close();reconnect=setTimeout(openEvents,backoff);backoff=Math.min(backoff*2,60000)}}
-async function logout(){try{await api('/auth/logout','POST')}catch{};logged.value=false;dialog.value='';closeEvents();await stopCamera();summary.value={};logs.value='';files.value=[];selectedVideo.value=''}
+async function loadInitialSettings(signal:AbortSignal){
+ try{
+  const value=await api<Settings>('/settings','GET',undefined,true,signal)
+  if(signal.aborted)return
+  settings.value=value
+  themeDraft.value=value.theme
+  mapThemeDraft.value=mapPreferences(value.mapThemes)
+  settingsLoaded=true
+ }catch{
+  // The next refresh retries settings even if the broker is unavailable.
+ }
+}
+async function refresh(){
+ if(!logged.value||summaryRequest)return
+ const request=new AbortController()
+ summaryRequest=request
+ lastSummaryStarted=Date.now()
+ const timeout=setTimeout(()=>request.abort(),liveRequestTimeoutMs)
+ const initialSettings=settingsLoaded?undefined:loadInitialSettings(request.signal)
+ try{
+  const value=await api<Summary>('/system/summary','GET',undefined,true,request.signal)
+  if(request.signal.aborted||summaryRequest!==request)return
+  summary.value=value
+  connected.value=true
+ }catch(e){
+  if(summaryRequest!==request)return
+  if(message(e).startsWith('401:'))endSession()
+  else connected.value=false
+ }finally{
+  await initialSettings
+  clearTimeout(timeout)
+  if(summaryRequest===request)summaryRequest=undefined
+ }
+}
+function closeEventStream(){
+ events?.close()
+ events=undefined
+}
+function retryEvents(){
+ if(!logged.value||document.hidden||reconnect)return
+ reconnect=setTimeout(()=>{
+  reconnect=undefined
+  void openEvents()
+ },backoff)
+ backoff=Math.min(backoff*2,60000)
+}
+async function openEvents(){
+ if(!logged.value||document.hidden||events||sessionRequest)return
+ const request=new AbortController()
+ sessionRequest=request
+ const timeout=setTimeout(()=>request.abort(),liveRequestTimeoutMs)
+ try{
+  // The stream requires a live session even when summary GETs work without one.
+  const session=await api<{csrf:string}>('/auth/session','GET',undefined,true,request.signal)
+  if(request.signal.aborted||sessionRequest!==request)return
+  setCSRF(session.csrf)
+  const source=new EventSource('/api/v1/events')
+  events=source
+  lastEventAt=Date.now()
+  source.addEventListener('refresh',()=>{
+   if(events!==source)return
+   lastEventAt=Date.now()
+   backoff=2000
+   if(!document.hidden)void refresh()
+  })
+  source.onerror=()=>{
+   if(events!==source)return
+   closeEventStream()
+   retryEvents()
+  }
+ }catch(e){
+  if(sessionRequest!==request)return
+  if(message(e).startsWith('401:'))endSession()
+  else retryEvents()
+ }finally{
+  clearTimeout(timeout)
+  if(sessionRequest===request)sessionRequest=undefined
+ }
+}
+function checkUpdates(resumed=false){
+ if(!logged.value||document.hidden)return
+ const now=Date.now()
+ if(resumed||now-lastSummaryStarted>=summaryFallbackMs)void refresh()
+ if(events&&now-lastEventAt>=eventSilenceMs){
+  closeEventStream()
+  retryEvents()
+ }
+ if(resumed){
+  clearTimeout(reconnect)
+  reconnect=undefined
+ }
+ if(!reconnect)void openEvents()
+}
+function resumeUpdates(){checkUpdates(true)}
+async function startUpdates(){
+ if(logged.value)return
+ logged.value=true
+ lastSummaryStarted=-Infinity
+ backoff=2000
+ monitor=setInterval(checkUpdates,5000)
+ await Promise.all([refresh(),openEvents()])
+ if(logged.value)await loadPage()
+}
+function stopUpdates(){
+ closeEventStream()
+ clearTimeout(reconnect)
+ reconnect=undefined
+ clearInterval(monitor)
+ summaryRequest?.abort()
+ summaryRequest=undefined
+ sessionRequest?.abort()
+ sessionRequest=undefined
+}
+function endSession(){
+ logged.value=false
+ connected.value=false
+ settingsLoaded=false
+ stopUpdates()
+ void stopCamera()
+}
+async function logout(){try{await api('/auth/logout','POST')}catch{};endSession();dialog.value='';summary.value={};logs.value='';files.value=[];selectedVideo.value=''}
 async function loadPage(){if(!logged.value)return;try{if(view.value==='storage'){path.value='.';await loadFiles(path.value)}if(view.value==='logs'){const r=await fetch('/api/v1/logs');if(!r.ok)throw new Error('操作履歴を取得できません');logs.value=await r.text()}}catch(e){error.value=message(e)}}
 async function loadFiles(p:string){loading.value=true;selectedVideo.value='';try{const list=await api<FileEntry[]>('/storage/files?path='+encodeURIComponent(p));files.value=list;path.value=p}catch(e){error.value=message(e)}finally{loading.value=false}}
 function up(){const parts=path.value.split('/');parts.pop();loadFiles(parts.join('/')||'.')}
@@ -121,14 +242,37 @@ watch([page,systemSection],async()=>{error.value='';if(page.value!=='camera')awa
 watch(()=>settings.value.theme,v=>{document.documentElement.dataset.theme=v},{immediate:true})
 watch(()=>settings.value.mapThemes,v=>{for(const view of mapViews)document.documentElement.setAttribute('data-map-'+view.id+'-theme',v?.[view.id]||'auto')},{immediate:true,deep:true})
 watch(notice,v=>{if(v)setTimeout(()=>notice.value='',5000)})
-onMounted(async()=>{hashChange();window.addEventListener('hashchange',hashChange);narrowQuery.addEventListener('change',narrowChange);window.addEventListener('keydown',menuKey);document.addEventListener('pointerdown',menuPointer);void document.fonts?.ready.then(fitNav);try{const s=await api<{csrf:string}>('/auth/session');setCSRF(s.csrf);logged.value=true;await init()}catch(e){logged.value=true;error.value=message(e)}finally{booting.value=false}})
+onMounted(async()=>{
+ hashChange()
+ window.addEventListener('hashchange',hashChange)
+ window.addEventListener('online',resumeUpdates)
+ window.addEventListener('pageshow',resumeUpdates)
+ document.addEventListener('visibilitychange',resumeUpdates)
+ narrowQuery.addEventListener('change',narrowChange)
+ window.addEventListener('keydown',menuKey)
+ document.addEventListener('pointerdown',menuPointer)
+ void document.fonts?.ready.then(fitNav)
+ try{await startUpdates()}finally{booting.value=false}
+})
 function hashChange(){selectRoute(location.hash.slice(1)||'dashboard')}
-onUnmounted(()=>{window.removeEventListener('hashchange',hashChange);narrowQuery.removeEventListener('change',narrowChange);window.removeEventListener('keydown',menuKey);document.removeEventListener('pointerdown',menuPointer);clearTimeout(hoverTimer);navObserver?.disconnect();document.documentElement.classList.remove('sheet-open');closeEvents();stopCamera()})
+onUnmounted(()=>{
+ window.removeEventListener('hashchange',hashChange)
+ window.removeEventListener('online',resumeUpdates)
+ window.removeEventListener('pageshow',resumeUpdates)
+ document.removeEventListener('visibilitychange',resumeUpdates)
+ narrowQuery.removeEventListener('change',narrowChange)
+ window.removeEventListener('keydown',menuKey)
+ document.removeEventListener('pointerdown',menuPointer)
+ clearTimeout(hoverTimer)
+ navObserver?.disconnect()
+ document.documentElement.classList.remove('sheet-open')
+ endSession()
+})
 </script>
 
 <template>
 <div v-if="booting" class="boot"><span class="brand-mark">N</span><p>Control Center を開いています</p></div>
-<div v-else-if="!logged" class="boot"><span class="brand-mark">N</span><p>端末への接続を確認しています</p><button class="secondary" @click="logged=true;init()">再接続</button></div>
+<div v-else-if="!logged" class="boot"><span class="brand-mark">N</span><p>端末への接続を確認しています</p><button class="secondary" @click="startUpdates">再接続</button></div>
 <div v-else class="app-shell" :class="'shell-'+shell">
  <aside v-if="shell==='side'" class="sidebar"><div class="brand"><span class="brand-mark" aria-hidden="true">N</span><span class="brand-name">NP1<small>Control Center</small></span></div><nav aria-label="メインメニュー"><template v-for="n in nav" :key="n.id"><span v-if="n.group" class="nav-group">{{n.group}}</span><a :href="'#'+n.id" :class="{active:page===n.id}" :aria-current="page===n.id?'page':undefined" @click.prevent="go(n.id)"><component :is="n.icon" :size="18"/><span>{{n.label}}</span></a></template></nav><div class="sidebar-bottom"><div class="sidebar-status"><span class="connection" :class="{offline:!connected}" :title="connected?'実機データ受信中':'実機との接続を確認中'"><i></i><span>{{connected?'実機データ受信中':'実機との接続を確認中'}}</span></span><span class="connection" :class="{offline:summary.tailscale?.data?.online!==true}"><i></i><span>Tailscale {{summary.tailscale?.data?.online===true?'接続済み':summary.tailscale?.data?.backendState==='NeedsLogin'?'認証待ち':summary.tailscale?.data?.online===false?'未接続':'状態未取得'}}</span></span></div><div class="sidebar-tools"><button class="icon-button" @click="navLayout='top'" aria-label="メニューを上部に表示" title="メニューを上部に表示"><PanelTop :size="17"/></button><button class="icon-button" @click="switchDashboard" :aria-label="dashboardSwitch" :title="dashboardSwitch"><LayoutGrid v-if="dashboardMode==='overview'" :size="17"/><MapPinned v-else :size="17"/></button><button class="icon-button" @click="refresh" aria-label="状態を更新" title="状態を更新"><RefreshCw :size="17"/></button></div></div></aside>
  <div class="workspace">
