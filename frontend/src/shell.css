@@ -14,6 +14,10 @@ html.sheet-open{overflow:hidden}
 .connection{display:flex;align-items:center;gap:8px;font-size:12px;line-height:1.4;color:var(--muted)}
 .connection i{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px color-mix(in srgb,var(--ok) 18%,transparent);flex-shrink:0}
 .connection.offline i{background:#c08a2c;box-shadow:0 0 0 3px color-mix(in srgb,#c08a2c 18%,transparent)}
+@media(prefers-reduced-motion:no-preference){
+ .sidebar-tools [aria-busy=true]>svg,.topnav-tools [aria-busy=true]>svg,.mobile-toolbar [aria-busy=true]>svg{animation:toolbar-refresh-spin 1s linear infinite}
+}
+@keyframes toolbar-refresh-spin{to{transform:rotate(360deg)}}
 .workspace{min-width:0}
 .main-content{max-width:1500px;margin:auto;padding:26px 32px 0}
 .page-footer{display:flex;justify-content:flex-end;align-items:flex-end;gap:20px;text-align:right;border-top:1px solid var(--line);margin-top:36px;padding:18px 0 24px;font-size:11px;color:var(--muted)}

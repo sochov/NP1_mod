@@ -26,6 +26,7 @@ import GPSDetails from './components/GPSDetails.vue'
 import {nativePages} from './services/native'
 import {navLayout,dashboardMode} from './services/preferences'
 import { api, bytes, date, setCSRF, type FileEntry, type Settings, type Summary } from './services/api'
+import {refreshTrafficNow} from './services/traffic'
 import {mapThemes,mapViews,mapPreferences,type MapTheme,type MapView} from './services/vector-style'
 
 const nav=[{id:'dashboard',label:'ダッシュボード',icon:LayoutDashboard,hint:'走行・通信・本体の状態'},{id:'internet',label:'4G',icon:Globe2,group:'NETWORK',hint:'回線・APN・通信量'},{id:'wifi',label:'Wi-Fi / AP',icon:Wifi,hint:'Wi-Fi接続とホットスポット'},{id:'vpn',label:'Tailscale',icon:ShieldCheck,hint:'遠隔アクセス'},{id:'camera',label:'ライブ',icon:Camera,group:'DRIVE RECORDER',hint:'カメラのライブ映像'},{id:'recordings',label:'ドラレコ再生',icon:Video,hint:'録画を日時から再生'},{id:'trips',label:'走行履歴',icon:Map,hint:'距離・経路・電波マップ'},{id:'plates',label:'ナンバー',icon:ScanLine,hint:'ナンバー認識の記録と条件'},{id:'native',label:'純正設定',icon:Settings2,group:'MANAGE',hint:'NP1本体の設定とAlexa'},{id:'system',label:'システム',icon:Monitor,hint:'本体・LED・バックアップなど'}]
@@ -71,7 +72,13 @@ const cameraViewer=ref<InstanceType<typeof CameraViewer>>()
 const dialog=ref<'logout'|'settings'|'camera'|''>(''),restoreFile=ref<Settings|null>(null),restoreFull=ref<any>(null),restoreDiff=ref<unknown>(),themeDraft=ref('system')
 const mapThemeDraft=ref<Record<MapView,MapTheme>>(mapPreferences())
 const mapThemesDirty=computed(()=>JSON.stringify(mapThemeDraft.value)!==JSON.stringify(mapPreferences(settings.value.mapThemes)))
-let events:EventSource|undefined,reconnect:ReturnType<typeof setTimeout>|undefined, backoff=2000
+// The server sends a refresh event every 10 seconds.
+const summaryFallbackMs=15000,eventSilenceMs=25000,liveRequestTimeoutMs=8000
+let events:EventSource|undefined,reconnect:ReturnType<typeof setTimeout>|undefined,backoff=2000
+let monitor:ReturnType<typeof setInterval>|undefined
+let summaryRequest:AbortController|undefined,sessionRequest:AbortController|undefined
+let lastSummaryStarted=-Infinity,lastEventAt=0,settingsLoaded=false
+const manualRefreshing=ref(false)
 
 const uptime=computed(()=>{const n=summary.value.uptime?.data;if(typeof n!=='number')return '—';const h=Math.floor(n/3600),m=Math.floor(n%3600/60);return h>=24?`${Math.floor(h/24)}日 ${h%24}時間`:`${h}時間 ${m}分`})
 const traffic=computed(()=>summary.value.traffic?.data as {interface:string;rxBytes:string;txBytes:string}[]|undefined)
@@ -83,11 +90,145 @@ const view=computed(()=>page.value==='system'&&systemSection.value!=='overview'?
 function selectRoute(id:string){const [requested,tab]=id.split('?')[0].split('/');const base=requested==='clients'?'wifi':requested==='traffic'?'internet':requested==='alexa'?'native':nativePages.some(p=>p.id===requested)?'native':requested;if(systemTabs.some(t=>t.id===base)&&base!=='overview'){page.value='system';systemSection.value=base}else if(base==='system'){page.value='system';systemSection.value=systemTabs.some(t=>t.id===tab)?tab!:'overview'}else{page.value=nav.some(n=>n.id===base)?base:'dashboard';systemSection.value='overview'}}
 function go(id:string){selectRoute(id);location.hash=page.value==='system'&&systemSection.value!=='overview'?'system/'+systemSection.value:page.value;menu.value=''}
 function message(e:unknown){return e instanceof Error?e.message:String(e)}
-async function refresh(){try{summary.value=await api<Summary>('/system/summary');connected.value=true;error.value=''}catch(e){connected.value=false;error.value=message(e);if(error.value.startsWith('401:')){logged.value=false;closeEvents();await stopCamera()}}}
-async function init(){await Promise.all([refresh(),api<Settings>('/settings').then(v=>{settings.value=v;themeDraft.value=v.theme;mapThemeDraft.value=mapPreferences(v.mapThemes)})]);openEvents();await loadPage()}
-function closeEvents(){events?.close();if(reconnect)clearTimeout(reconnect)}
-function openEvents(){closeEvents();if(!logged.value)return;events=new EventSource('/api/v1/events');events.addEventListener('refresh',()=>{backoff=2000;refresh()});events.onerror=()=>{connected.value=false;events?.close();reconnect=setTimeout(openEvents,backoff);backoff=Math.min(backoff*2,60000)}}
-async function logout(){try{await api('/auth/logout','POST')}catch{};logged.value=false;dialog.value='';closeEvents();await stopCamera();summary.value={};logs.value='';files.value=[];selectedVideo.value=''}
+async function loadInitialSettings(signal:AbortSignal){
+ try{
+  const value=await api<Settings>('/settings','GET',undefined,true,signal)
+  if(signal.aborted)return
+  settings.value=value
+  themeDraft.value=value.theme
+  mapThemeDraft.value=mapPreferences(value.mapThemes)
+  settingsLoaded=true
+ }catch{
+  // The next refresh retries settings even if the broker is unavailable.
+ }
+}
+async function refresh(){
+ if(!logged.value||summaryRequest)return
+ const request=new AbortController()
+ summaryRequest=request
+ lastSummaryStarted=Date.now()
+ const timeout=setTimeout(()=>request.abort(),liveRequestTimeoutMs)
+ const initialSettings=settingsLoaded?undefined:loadInitialSettings(request.signal)
+ try{
+  const value=await api<Summary>('/system/summary','GET',undefined,true,request.signal)
+  if(request.signal.aborted||summaryRequest!==request)return
+  summary.value=value
+  connected.value=true
+  return true
+ }catch(e){
+  if(summaryRequest!==request)return
+  if(message(e).startsWith('401:'))endSession()
+  else connected.value=false
+ }finally{
+  await initialSettings
+  clearTimeout(timeout)
+  if(summaryRequest===request)summaryRequest=undefined
+ }
+}
+function closeEventStream(){
+ events?.close()
+ events=undefined
+}
+function retryEvents(){
+ if(!logged.value||document.hidden||reconnect)return
+ reconnect=setTimeout(()=>{
+  reconnect=undefined
+  void openEvents()
+ },backoff)
+ backoff=Math.min(backoff*2,60000)
+}
+async function openEvents(){
+ if(!logged.value||document.hidden||events||sessionRequest)return
+ const request=new AbortController()
+ sessionRequest=request
+ const timeout=setTimeout(()=>request.abort(),liveRequestTimeoutMs)
+ try{
+  // The stream requires a live session even when summary GETs work without one.
+  const session=await api<{csrf:string}>('/auth/session','GET',undefined,true,request.signal)
+  if(request.signal.aborted||sessionRequest!==request)return
+  setCSRF(session.csrf)
+  const source=new EventSource('/api/v1/events')
+  events=source
+  lastEventAt=Date.now()
+  source.addEventListener('refresh',()=>{
+   if(events!==source)return
+   lastEventAt=Date.now()
+   backoff=2000
+   if(!document.hidden)void refresh()
+  })
+  source.onerror=()=>{
+   if(events!==source)return
+   closeEventStream()
+   retryEvents()
+  }
+ }catch(e){
+  if(sessionRequest!==request)return
+  if(message(e).startsWith('401:'))endSession()
+  else retryEvents()
+ }finally{
+  clearTimeout(timeout)
+  if(sessionRequest===request)sessionRequest=undefined
+ }
+}
+function checkEventStream(resumed:boolean){
+ if(events&&Date.now()-lastEventAt>=eventSilenceMs){
+  closeEventStream()
+  if(!resumed)retryEvents()
+ }
+ if(resumed){
+  clearTimeout(reconnect)
+  reconnect=undefined
+ }
+ if(!reconnect)void openEvents()
+}
+function checkUpdates(resumed=false){
+ if(!logged.value||document.hidden)return
+ if(resumed||Date.now()-lastSummaryStarted>=summaryFallbackMs)void refresh()
+ checkEventStream(resumed)
+}
+function resumeUpdates(){checkUpdates(true)}
+async function refreshFromToolbar(){
+ if(!logged.value||manualRefreshing.value)return
+ manualRefreshing.value=true
+ try{
+  summaryRequest?.abort()
+  summaryRequest=undefined
+  sessionRequest?.abort()
+  sessionRequest=undefined
+  checkEventStream(true)
+  const [updated]=await Promise.all([refresh(),refreshTrafficNow()])
+  if(updated&&logged.value)notice.value='本体の状態を更新しました'
+ }finally{
+  manualRefreshing.value=false
+ }
+}
+async function startUpdates(){
+ if(logged.value)return
+ logged.value=true
+ lastSummaryStarted=-Infinity
+ backoff=2000
+ monitor=setInterval(checkUpdates,5000)
+ await Promise.all([refresh(),openEvents()])
+ if(logged.value)await loadPage()
+}
+function stopUpdates(){
+ closeEventStream()
+ clearTimeout(reconnect)
+ reconnect=undefined
+ clearInterval(monitor)
+ summaryRequest?.abort()
+ summaryRequest=undefined
+ sessionRequest?.abort()
+ sessionRequest=undefined
+}
+function endSession(){
+ logged.value=false
+ connected.value=false
+ settingsLoaded=false
+ stopUpdates()
+ void stopCamera()
+}
+async function logout(){try{await api('/auth/logout','POST')}catch{};endSession();dialog.value='';summary.value={};logs.value='';files.value=[];selectedVideo.value=''}
 async function loadPage(){if(!logged.value)return;try{if(view.value==='storage'){path.value='.';await loadFiles(path.value)}if(view.value==='logs'){const r=await fetch('/api/v1/logs');if(!r.ok)throw new Error('操作履歴を取得できません');logs.value=await r.text()}}catch(e){error.value=message(e)}}
 async function loadFiles(p:string){loading.value=true;selectedVideo.value='';try{const list=await api<FileEntry[]>('/storage/files?path='+encodeURIComponent(p));files.value=list;path.value=p}catch(e){error.value=message(e)}finally{loading.value=false}}
 function up(){const parts=path.value.split('/');parts.pop();loadFiles(parts.join('/')||'.')}
@@ -121,22 +262,45 @@ watch([page,systemSection],async()=>{error.value='';if(page.value!=='camera')awa
 watch(()=>settings.value.theme,v=>{document.documentElement.dataset.theme=v},{immediate:true})
 watch(()=>settings.value.mapThemes,v=>{for(const view of mapViews)document.documentElement.setAttribute('data-map-'+view.id+'-theme',v?.[view.id]||'auto')},{immediate:true,deep:true})
 watch(notice,v=>{if(v)setTimeout(()=>notice.value='',5000)})
-onMounted(async()=>{hashChange();window.addEventListener('hashchange',hashChange);narrowQuery.addEventListener('change',narrowChange);window.addEventListener('keydown',menuKey);document.addEventListener('pointerdown',menuPointer);void document.fonts?.ready.then(fitNav);try{const s=await api<{csrf:string}>('/auth/session');setCSRF(s.csrf);logged.value=true;await init()}catch(e){logged.value=true;error.value=message(e)}finally{booting.value=false}})
+onMounted(async()=>{
+ hashChange()
+ window.addEventListener('hashchange',hashChange)
+ window.addEventListener('online',resumeUpdates)
+ window.addEventListener('pageshow',resumeUpdates)
+ document.addEventListener('visibilitychange',resumeUpdates)
+ narrowQuery.addEventListener('change',narrowChange)
+ window.addEventListener('keydown',menuKey)
+ document.addEventListener('pointerdown',menuPointer)
+ void document.fonts?.ready.then(fitNav)
+ try{await startUpdates()}finally{booting.value=false}
+})
 function hashChange(){selectRoute(location.hash.slice(1)||'dashboard')}
-onUnmounted(()=>{window.removeEventListener('hashchange',hashChange);narrowQuery.removeEventListener('change',narrowChange);window.removeEventListener('keydown',menuKey);document.removeEventListener('pointerdown',menuPointer);clearTimeout(hoverTimer);navObserver?.disconnect();document.documentElement.classList.remove('sheet-open');closeEvents();stopCamera()})
+onUnmounted(()=>{
+ window.removeEventListener('hashchange',hashChange)
+ window.removeEventListener('online',resumeUpdates)
+ window.removeEventListener('pageshow',resumeUpdates)
+ document.removeEventListener('visibilitychange',resumeUpdates)
+ narrowQuery.removeEventListener('change',narrowChange)
+ window.removeEventListener('keydown',menuKey)
+ document.removeEventListener('pointerdown',menuPointer)
+ clearTimeout(hoverTimer)
+ navObserver?.disconnect()
+ document.documentElement.classList.remove('sheet-open')
+ endSession()
+})
 </script>
 
 <template>
 <div v-if="booting" class="boot"><span class="brand-mark">N</span><p>Control Center を開いています</p></div>
-<div v-else-if="!logged" class="boot"><span class="brand-mark">N</span><p>端末への接続を確認しています</p><button class="secondary" @click="logged=true;init()">再接続</button></div>
+<div v-else-if="!logged" class="boot"><span class="brand-mark">N</span><p>端末への接続を確認しています</p><button class="secondary" @click="startUpdates">再接続</button></div>
 <div v-else class="app-shell" :class="'shell-'+shell">
- <aside v-if="shell==='side'" class="sidebar"><div class="brand"><span class="brand-mark" aria-hidden="true">N</span><span class="brand-name">NP1<small>Control Center</small></span></div><nav aria-label="メインメニュー"><template v-for="n in nav" :key="n.id"><span v-if="n.group" class="nav-group">{{n.group}}</span><a :href="'#'+n.id" :class="{active:page===n.id}" :aria-current="page===n.id?'page':undefined" @click.prevent="go(n.id)"><component :is="n.icon" :size="18"/><span>{{n.label}}</span></a></template></nav><div class="sidebar-bottom"><div class="sidebar-status"><span class="connection" :class="{offline:!connected}" :title="connected?'実機データ受信中':'実機との接続を確認中'"><i></i><span>{{connected?'実機データ受信中':'実機との接続を確認中'}}</span></span><span class="connection" :class="{offline:summary.tailscale?.data?.online!==true}"><i></i><span>Tailscale {{summary.tailscale?.data?.online===true?'接続済み':summary.tailscale?.data?.backendState==='NeedsLogin'?'認証待ち':summary.tailscale?.data?.online===false?'未接続':'状態未取得'}}</span></span></div><div class="sidebar-tools"><button class="icon-button" @click="navLayout='top'" aria-label="メニューを上部に表示" title="メニューを上部に表示"><PanelTop :size="17"/></button><button class="icon-button" @click="switchDashboard" :aria-label="dashboardSwitch" :title="dashboardSwitch"><LayoutGrid v-if="dashboardMode==='overview'" :size="17"/><MapPinned v-else :size="17"/></button><button class="icon-button" @click="refresh" aria-label="状態を更新" title="状態を更新"><RefreshCw :size="17"/></button></div></div></aside>
+ <aside v-if="shell==='side'" class="sidebar"><div class="brand"><span class="brand-mark" aria-hidden="true">N</span><span class="brand-name">NP1<small>Control Center</small></span></div><nav aria-label="メインメニュー"><template v-for="n in nav" :key="n.id"><span v-if="n.group" class="nav-group">{{n.group}}</span><a :href="'#'+n.id" :class="{active:page===n.id}" :aria-current="page===n.id?'page':undefined" @click.prevent="go(n.id)"><component :is="n.icon" :size="18"/><span>{{n.label}}</span></a></template></nav><div class="sidebar-bottom"><div class="sidebar-status"><span class="connection" :class="{offline:!connected}" :title="connected?'実機データ受信中':'実機との接続を確認中'"><i></i><span>{{connected?'実機データ受信中':'実機との接続を確認中'}}</span></span><span class="connection" :class="{offline:summary.tailscale?.data?.online!==true}"><i></i><span>Tailscale {{summary.tailscale?.data?.online===true?'接続済み':summary.tailscale?.data?.backendState==='NeedsLogin'?'認証待ち':summary.tailscale?.data?.online===false?'未接続':'状態未取得'}}</span></span></div><div class="sidebar-tools"><button class="icon-button" @click="navLayout='top'" aria-label="メニューを上部に表示" title="メニューを上部に表示"><PanelTop :size="17"/></button><button class="icon-button" @click="switchDashboard" :aria-label="dashboardSwitch" :title="dashboardSwitch"><LayoutGrid v-if="dashboardMode==='overview'" :size="17"/><MapPinned v-else :size="17"/></button><button class="icon-button" @click="refreshFromToolbar" :disabled="manualRefreshing" :aria-busy="manualRefreshing" aria-label="状態を更新" title="状態を更新"><RefreshCw :size="17"/></button></div></div></aside>
  <div class="workspace">
  <header v-if="shell==='top'" ref="topnav" class="topnav" :class="'fold-'+fold"><div class="brand"><span class="brand-mark" aria-hidden="true">N</span><span class="brand-name">NP1<small>Control Center</small></span></div>
   <nav aria-label="メインメニュー"><template v-for="item in topItems" :key="item.id"><a v-if="!item.items" :href="'#'+item.id" :class="{active:page===item.id,'group-start':item.start}" :aria-current="page===item.id?'page':undefined" @click.prevent="go(item.id)"><component :is="item.icon" :size="17"/><span>{{item.label}}</span></a><div v-else class="topnav-group" :class="{open:menu===item.id,'group-start':item.start}" @mouseenter="hoverMenu(item.id)" @mouseleave="hoverMenu('')"><button type="button" :class="{active:item.items.some(child=>child.id===page)}" :aria-expanded="menu===item.id" aria-haspopup="true" @click="toggleMenu(item.id)"><component :is="item.icon" :size="17"/><span>{{item.label}}</span><ChevronDown class="topnav-caret" :size="14"/></button><div v-if="menu===item.id" class="topnav-menu"><div><a v-for="child in item.items" :key="child.id" :href="'#'+child.id" :class="{active:page===child.id}" :aria-current="page===child.id?'page':undefined" @click.prevent="go(child.id)"><component :is="child.icon" :size="19"/><span class="nav-text"><strong>{{child.label}}</strong><small>{{child.hint}}</small></span></a></div></div></div></template></nav>
-  <div class="topnav-tools"><span class="connection" :class="{offline:!connected}" :title="connected?'実機データ受信中':'実機との接続を確認中'"><i></i><span>{{connected?'実機データ受信中':'実機との接続を確認中'}}</span></span><button class="icon-button" @click="navLayout='side'" aria-label="メニューを左側に表示" title="メニューを左側に表示"><PanelLeft :size="17"/></button><button class="icon-button" @click="switchDashboard" :aria-label="dashboardSwitch" :title="dashboardSwitch"><LayoutGrid v-if="dashboardMode==='overview'" :size="17"/><MapPinned v-else :size="17"/></button><button class="icon-button" @click="refresh" aria-label="状態を更新" title="状態を更新"><RefreshCw :size="17"/></button></div>
+  <div class="topnav-tools"><span class="connection" :class="{offline:!connected}" :title="connected?'実機データ受信中':'実機との接続を確認中'"><i></i><span>{{connected?'実機データ受信中':'実機との接続を確認中'}}</span></span><button class="icon-button" @click="navLayout='side'" aria-label="メニューを左側に表示" title="メニューを左側に表示"><PanelLeft :size="17"/></button><button class="icon-button" @click="switchDashboard" :aria-label="dashboardSwitch" :title="dashboardSwitch"><LayoutGrid v-if="dashboardMode==='overview'" :size="17"/><MapPinned v-else :size="17"/></button><button class="icon-button" @click="refreshFromToolbar" :disabled="manualRefreshing" :aria-busy="manualRefreshing" aria-label="状態を更新" title="状態を更新"><RefreshCw :size="17"/></button></div>
  </header>
- <header v-if="shell==='mobile'" class="mobile-toolbar"><span class="brand-mark" aria-hidden="true">N</span><strong class="mobile-title">{{entry(page)?.label}}</strong><span class="connection" :class="{offline:!connected}" :title="connected?'実機データ受信中':'実機との接続を確認中'"><i></i>{{connected?'受信中':'確認中'}}</span><button class="icon-button" @click="switchDashboard" :aria-label="dashboardSwitch" :title="dashboardSwitch"><LayoutGrid v-if="dashboardMode==='overview'" :size="18"/><MapPinned v-else :size="18"/></button><button class="icon-button" @click="refresh" aria-label="状態を更新"><RefreshCw :size="18"/></button></header>
+ <header v-if="shell==='mobile'" class="mobile-toolbar"><span class="brand-mark" aria-hidden="true">N</span><strong class="mobile-title">{{entry(page)?.label}}</strong><span class="connection" :class="{offline:!connected}" :title="connected?'実機データ受信中':'実機との接続を確認中'"><i></i>{{connected?'受信中':'確認中'}}</span><button class="icon-button" @click="switchDashboard" :aria-label="dashboardSwitch" :title="dashboardSwitch"><LayoutGrid v-if="dashboardMode==='overview'" :size="18"/><MapPinned v-else :size="18"/></button><button class="icon-button" @click="refreshFromToolbar" :disabled="manualRefreshing" :aria-busy="manualRefreshing" aria-label="状態を更新"><RefreshCw :size="18"/></button></header>
  <main class="main-content" :class="{stage}"><nav v-if="page==='system'" class="system-tabs" aria-label="システム設定"><button v-for="tab in systemTabs" :key="tab.id" :class="{active:systemSection===tab.id}" :aria-current="systemSection===tab.id?'page':undefined" @click="go(tab.id==='overview'?'system':'system/'+tab.id)">{{tab.label}}</button></nav>
  <div v-if="error" class="banner error" role="alert"><CircleHelp :size="17"/><span>{{error}}</span><button class="icon-button" @click="error=''" aria-label="通知を閉じる"><X :size="15"/></button></div><div v-if="notice" class="banner success" role="status"><Check :size="17"/>{{notice}}</div>
 
