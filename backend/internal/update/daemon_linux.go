@@ -92,6 +92,11 @@ func (d *daemon) statusLocked() status {
 	if s.Pending != nil {
 		view.PendingVersion = s.Pending.Version
 	}
+	var full fullBootQueue
+	if readJSON(d.dev.file(fullBootPlan), &full) == nil {
+		view.PendingVersion = full.Version
+		view.Result, view.Message = "queued", "録画連携を含む配備一式は次回の本体起動時に適用します"
+	}
 	return view
 }
 
@@ -145,7 +150,24 @@ func (d *daemon) handler() http.Handler {
 		}
 		next := d.state
 		next.Settings = settings{Mode: opts.Mode, Allow4G: *opts.Allow4G}
-		if next.Settings != d.state.Settings {
+		cancelledFull := false
+		if opts.Mode == modeOff {
+			if _, err := os.Lstat(d.dev.file(fullBootPlan)); err == nil {
+				lock, err := d.dev.lock()
+				if err != nil {
+					updateError(w, http.StatusConflict, "更新処理を実行中です")
+					return
+				}
+				defer lock.Close()
+				if err := d.dev.cancelFullBoot(); err != nil {
+					updateError(w, http.StatusInternalServerError, "更新予約を取り消せません")
+					return
+				}
+				cancelledFull = true
+				next.Result, next.Message = "cancelled", "次回起動時の更新予約を取り消しました"
+			}
+		}
+		if next.Settings != d.state.Settings || cancelledFull {
 			next.NextCheck = time.Time{}
 			if opts.Mode != modeBoot && next.Pending != nil {
 				next.Pending = nil
@@ -156,7 +178,7 @@ func (d *daemon) handler() http.Handler {
 				return
 			}
 			if next.Pending == nil {
-				_ = os.Remove(d.dev.file("candidate.ncc"))
+				d.dev.removeCandidate()
 			}
 		}
 		updateReply(w, http.StatusOK, d.statusLocked())
@@ -174,6 +196,10 @@ func (d *daemon) handler() http.Handler {
 			defer d.mu.Unlock()
 			if d.phase != "" {
 				updateError(w, http.StatusConflict, "更新処理を実行中です")
+				return
+			}
+			if _, err := os.Lstat(d.dev.file(fullBootPlan)); err == nil && action == "apply" {
+				updateError(w, http.StatusConflict, "録画連携を含む更新は次回の本体起動時に適用します")
 				return
 			}
 			if request.Version != "" && d.state.Pending != nil && d.state.Pending.Version != request.Version {
@@ -198,6 +224,20 @@ func (d *daemon) startLocked(action, version string) {
 func (d *daemon) tick() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if _, err := os.Lstat(d.dev.file(fullBootPlan)); err == nil {
+		return
+	}
+	var txn fullTransaction
+	if readJSON(d.dev.file(fullMarker), &txn) == nil {
+		if txn.BootID == d.boot {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := launchFull(ctx, txn.Version, false); err != nil {
+				log.Printf("resuming owner update after boot: %v", err)
+			}
+		}
+		return
+	}
 	if action := scheduledAction(d.state, d.phase, d.boot, time.Now()); action != "" {
 		d.startLocked(action, "")
 	}
@@ -306,9 +346,11 @@ func (d *daemon) runJob(ctx context.Context, action, version string, next *state
 			next.Candidates = append(next.Candidates, item)
 			continue
 		}
-		d.setPhase("downloading")
-		if err := d.dev.stage(ctx, d.fetch, wifiOnly, item); err != nil {
-			return err
+		if item.meta.Full == nil {
+			d.setPhase("downloading")
+			if err := d.dev.stage(ctx, d.fetch, wifiOnly, item); err != nil {
+				return err
+			}
 		}
 		pending := queued{Boot: d.boot, Version: item.Version, Raw: item.raw, Signature: item.sig}
 		if action == "auto" && next.Settings.Mode == modeBoot {
@@ -333,7 +375,17 @@ func (d *daemon) compatible(m manifest, s *state) error {
 		return errors.New("この更新は前回失敗しました。手動配備で確認してください")
 	}
 	current, err := fileHash(d.dev.binary(), maxBinary)
-	if err != nil || !slices.Contains(m.From, current) || !otapolicy.FirmwareMatches() {
+	if err != nil || !slices.Contains(m.From, current) {
+		return errors.New("この導入状態には手動配備が必要です")
+	}
+	if m.Full != nil {
+		if !fullFirmwareMatches(m) ||
+			m.Full.retainsDetector() && !fileMatches(filepath.Join(d.dev.base, retainedDetector), m.Full.Detector, maxPlate) {
+			return errors.New("録画または認識の既設構成が配備一式の更新に対応していません")
+		}
+		return nil
+	}
+	if !otapolicy.FirmwareMatches() {
 		return errors.New("この導入状態には手動配備が必要です")
 	}
 	for _, file := range []struct{ path, hash string }{
@@ -344,6 +396,9 @@ func (d *daemon) compatible(m manifest, s *state) error {
 		if hash, err := fileHash(file.path, 128<<20); err != nil || hash != file.hash {
 			return errors.New("録画連携の構成が更新パッケージに対応していません")
 		}
+	}
+	if m.Plate != nil {
+		return d.dev.checkPlateRequirements(m.Plate)
 	}
 	return nil
 }
@@ -356,18 +411,27 @@ func (d *daemon) apply(ctx context.Context, next *state, pending queued) error {
 	}
 	if err != nil {
 		next.Pending = nil
-		_ = os.Remove(d.dev.file("candidate.ncc"))
+		d.dev.removeCandidate()
 		return err
+	}
+	if m.Full != nil {
+		if err := launchFull(ctx, m.Version, false); err != nil {
+			return err
+		}
+		next.Pending = nil
+		next.NextCheck = time.Now().Add(checkInterval)
+		next.Result, next.Message = "applying", "配備一式の更新を開始しました"
+		return nil
 	}
 	err = d.dev.apply(ctx, m)
 	if errors.Is(err, errUpdateBusy) || errors.Is(err, errUpdateNotReady) {
 		if next.Pending == nil {
-			_ = os.Remove(d.dev.file("candidate.ncc"))
+			d.dev.removeCandidate()
 		}
 		return err
 	}
 	next.Pending = nil
-	_ = os.Remove(d.dev.file("candidate.ncc"))
+	d.dev.removeCandidate()
 	if err != nil {
 		next.FailedSHA = m.BinarySHA
 		return err
