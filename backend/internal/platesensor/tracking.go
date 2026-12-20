@@ -1762,15 +1762,6 @@ func (t *plateTrack) canRejoin(next *plateTrack) bool {
 			conflicts++
 		}
 	}
-	if gap <= 0 && gap >= -2*time.Second && t.misses > 0 && next.last.After(t.last) && len(t.best.reading.Number) == 4 &&
-		min(t.support, next.support) >= 3 && min(t.best.reading.Confidence, next.best.reading.Confidence) >= .80 &&
-		t.hasVerification && next.hasVerification && t.numberVerified() && next.numberVerified() &&
-		len(next.overlapFrames(t.last)) > 0 && sameFrameBoxes(t, next) {
-		return true
-	}
-	if gap > 0 && gap <= 250*time.Millisecond && conflicts == 0 && t.canRejoinInwardPass(next) {
-		return true
-	}
 	if gap > trackRecentGap {
 		_, confirmedConflicts := t.compareConfirmedFields(next)
 		if confirmedConflicts >= 2 {
@@ -1780,29 +1771,11 @@ func (t *plateTrack) canRejoin(next *plateTrack) bool {
 	if t.rejoinFollowing(next, gap) {
 		return true
 	}
-	if t.rejoinAfterTurn(next, gap) {
-		return true
-	}
-	if t.rejoinLongFollowing(next, gap) {
-		return true
-	}
-	if t.rejoinFromDistantBoxes(next, gap) {
-		return true
-	}
-	if t.rejoinReturningAtEdge(next, gap) {
-		return true
-	}
-	if t.rejoinWeakSideFragment(next, gap) {
-		return true
-	}
 	if t.rejoinByAppearance(next, gap) {
 		return true
 	}
-	if gap < -175*time.Millisecond || gap > trackRecentGap {
+	if gap <= 0 || gap > trackRejoinGap || conflicts >= 2 {
 		return false
-	}
-	if gap <= 0 {
-		return t.canRejoinOverlap(next, conflicts)
 	}
 	w, h := float64(t.box[2]), float64(t.box[3])
 	nw, nh := float64(next.firstBox[2]), float64(next.firstBox[3])
@@ -1813,52 +1786,6 @@ func (t *plateTrack) canRejoin(next *plateTrack) bool {
 	yAllowance := max(max(h, nh), 20+120*dt)
 	dx, dy := nx-x, ny-y
 	older, newer := t.best.reading, next.best.reading
-	// A fast pass near the edge may leave a fragment too short to estimate
-	// velocity. Both independent reads and outward motion must agree.
-	clearFourDigitPass := len(older.Number) == 4 && conflicts <= 1 && max(older.Confidence, newer.Confidence) >= .92
-	if gap <= 250*time.Millisecond && min(t.support, next.support) <= 2 &&
-		min(older.Confidence, newer.Confidence) >= .80 &&
-		t.hasVerification && next.hasVerification && t.numberVerified() && next.numberVerified() &&
-		math.Abs(x-FrameWidth/2) >= .18*FrameWidth && (x-FrameWidth/2)*dx > 0 &&
-		math.Abs(dx) >= .50*max(w, nw) && math.Abs(dx) <= 2.35*max(w, nw) &&
-		dy >= -.20*max(h, nh) && dy <= 1.05*max(h, nh) &&
-		nw/w >= .72 && nw/w <= 1.65 && nh/h >= .65 && nh/h <= 1.65 &&
-		(clearFourDigitPass || t.matchFastSingleFrame(next, gap, conflicts)) {
-		return true
-	}
-	// A short serial needs matching metadata and independently verified reads
-	// on both sides before allowing the wider motion-predicted displacement.
-	verifiedShort := gap <= 200*time.Millisecond && len(older.Number) == 3 && t.support >= 2 &&
-		min(older.Confidence, newer.Confidence) >= .88 && conflicts == 0 && matchingFields(older, newer) > 0 &&
-		t.hasVerification && next.hasVerification && t.numberVerified() && next.numberVerified()
-	verifiedLong := len(older.Number) == 4 && t.support >= 3
-	if gap <= 400*time.Millisecond && (verifiedLong || verifiedShort) && older.Confidence >= .78 &&
-		newer.Confidence >= .75 && nw/w >= .64 && nw/w <= 1.60 && nh/h >= .63 && nh/h <= 1.65 &&
-		math.Abs(t.velocity[0]) >= 135 && dx*t.velocity[0] > 0 &&
-		math.Abs(dx-t.velocity[0]*gap.Seconds()) <= 1.30*max(w, nw) &&
-		math.Abs(dy-t.velocity[1]*gap.Seconds()) <= .70*max(h, nh) {
-		return true
-	}
-	if gap > trackRejoinGap || conflicts >= 2 {
-		// Compare both boundary boxes and the boxes carrying the accepted
-		// readings. The latter help when an unreadable edge drifts on the car.
-		edgeDistance := stationaryDistance(t.box, next.firstBox)
-		readDistance := stationaryDistance(t.best.box, next.best.box)
-		distance := min(edgeDistance, readDistance)
-		confidence := min(older.Confidence, newer.Confidence)
-		if gap <= 7*time.Second && min(t.frames, next.frames) >= 3 && conflicts < 2 && len(older.Number) == 4 && confidence >= .85 &&
-			max(edgeDistance, readDistance) <= .22 {
-			return true
-		}
-		if min(t.support, next.support) < 2 || confidence < .82 || edgeDistance > 1.65 {
-			return false
-		}
-		if len(older.Number) <= 2 {
-			corroborated := older.Region != "" && older.Region == newer.Region || older.Class != "" && older.Class == newer.Class
-			return confidence >= .89 && (distance <= .45 && gap <= trackRejoinGap || distance <= .85 && corroborated)
-		}
-		return distance <= .38 || confidence >= .86 && distance <= .95
-	}
 	// A passing plate can travel several widths in one frame. Widen the
 	// horizontal gate only with additional OCR or outward-motion evidence.
 	if gap <= 500*time.Millisecond && min(older.Confidence, newer.Confidence) >= .86 {
@@ -1870,7 +1797,7 @@ func (t *plateTrack) canRejoin(next *plateTrack) bool {
 	}
 	// The general distance allowance is too wide after a single near-edge
 	// sighting. A much smaller plate far back toward the center needs a
-	// corroborated turn or following link before it can inherit that track.
+	// corroborated following link before it can inherit that track.
 	side := x - FrameWidth/2
 	if t.frames == 1 && gap >= 750*time.Millisecond && matchingFields(older, newer) == 0 &&
 		math.Abs(side) >= .28*FrameWidth && side*dx < 0 && math.Abs(dx) >= 5*w && nw <= .60*w && nh <= .60*h {
@@ -1879,14 +1806,6 @@ func (t *plateTrack) canRejoin(next *plateTrack) bool {
 	return nw/w >= .35 && nw/w <= 2.85 && nh/h >= .35 && nh/h <= 2.85 &&
 		math.Hypot(dx/xAllowance, dy/yAllowance) <= 1 &&
 		!(math.Abs(t.velocity[0]) >= 80 && math.Abs(dx) > max(w, nw)+50 && t.velocity[0]*dx < 0)
-}
-
-func (t *plateTrack) canRejoinOverlap(next *plateTrack, fieldConflicts int) bool {
-	older, newer := t.best.reading, next.best.reading
-	return next.last.After(t.last) && t.misses > 0 && len(next.startFrames) == next.frames &&
-		t.hasVerification && next.hasVerification && len(older.Number) == 4 && t.support >= 3 &&
-		min(older.Confidence, newer.Confidence) >= .85 && fieldConflicts == 0 && matchingFields(older, newer) >= 2 &&
-		stationaryDistance(t.box, next.firstBox) <= .36 && stationaryDistance(t.best.box, next.best.box) <= .40
 }
 
 func stationaryDistance(a, b [4]int) float64 {
@@ -1965,23 +1884,15 @@ func rejoinTracksOnce(tracks, recent []*plateTrack) ([]*plateTrack, bool) {
 			continue
 		}
 		var prior *plateTrack
-		var overlap []trackFrame
 		recentIndex := -1
 		choices := 0
 		for groupIndex, group := range [][]*plateTrack{tracks, recent} {
 			for j, track := range group {
-				if track == nil {
+				if track == nil || !track.canRejoin(next) {
 					continue
 				}
-				var samples []trackFrame
-				if !track.canRejoin(next) && !track.canRejoinFastOutward(next, tracks) {
-					samples = track.interleavedOverlap(next)
-					if samples == nil {
-						continue
-					}
-				}
 				choices++
-				prior, overlap = track, samples
+				prior = track
 				if groupIndex == 1 {
 					recentIndex = j
 				}
@@ -1991,8 +1902,7 @@ func rejoinTracksOnce(tracks, recent []*plateTrack) ([]*plateTrack, bool) {
 			continue
 		}
 		for j, other := range tracks {
-			if j != i && other != nil && other.misses == 0 && (prior.canRejoin(other) ||
-				prior.canRejoinFastOutward(other, tracks) || prior.interleavedOverlap(other) != nil) {
+			if j != i && other != nil && other.misses == 0 && prior.canRejoin(other) {
 				prior = nil // two possible successors
 				break
 			}
@@ -2006,12 +1916,7 @@ func rejoinTracksOnce(tracks, recent []*plateTrack) ([]*plateTrack, bool) {
 		} else {
 			// The younger fragment can include a second crop in the same
 			// frame. Replay only observations after the prior's last one.
-			if overlap == nil {
-				overlap = next.overlapFrames(prior.last)
-			} else {
-				prior.countInterleavedFrames(overlap)
-			}
-			for _, sample := range overlap {
+			for _, sample := range next.overlapFrames(prior.last) {
 				if sample.at.After(prior.last) {
 					prior.observe(sample.at, sample.finished, sample.plate, sample.id, sample.minConfidence)
 				}
@@ -2032,19 +1937,6 @@ func rejoinTracksOnce(tracks, recent []*plateTrack) ([]*plateTrack, bool) {
 	}
 	clear(tracks[len(remaining):])
 	return remaining, joined
-}
-
-func (t *plateTrack) countInterleavedFrames(samples []trackFrame) {
-	overlap := 0
-	for _, sample := range samples {
-		if sample.at.After(t.last) {
-			break
-		}
-		overlap++
-	}
-	history, added := distinctTrackFrames(t.recentFrames, samples[:overlap])
-	t.recentFrames = history
-	t.frames += added
 }
 
 // Preserve the evidence on both sides of a confirmed join. Keep the original
@@ -2159,111 +2051,4 @@ func assignTracks(tracks []*plateTrack, at time.Time, detections []EnginePlate) 
 		}
 	}
 	return assigned
-}
-
-func (t *plateTrack) canRejoinInwardPass(next *plateTrack) bool {
-	a, b := t.best.reading, next.best.reading
-	if t.frames != 1 || t.support != 1 {
-		return false
-	}
-	gap := next.first.Sub(t.last)
-	short := len(a.Number) <= 2
-	if short {
-		if a.Number == "" || t.sent != 0 || next.support < 2 || gap > 150*time.Millisecond ||
-			min(a.Confidence, b.Confidence) < .82 || t.localized[a.Number] < .90 ||
-			min(t.votes[a.Number].wideVerification, next.votes[b.Number].wideVerification) < .97 {
-			return false
-		}
-	} else if next.support < 3 || len(a.Number) > 4 || min(a.Confidence, b.Confidence) < .88 ||
-		!t.votes[a.Number].independentProof || !next.votes[b.Number].independentProof {
-		return false
-	}
-	if !t.numberVerified() || !next.numberVerified() {
-		return false
-	}
-	w, h, nw, nh := float64(t.box[2]), float64(t.box[3]), float64(next.firstBox[2]), float64(next.firstBox[3])
-	x, y := center(t.box)
-	nx, ny := center(next.firstBox)
-	side := x - FrameWidth/2
-	dx, dy := nx-x, ny-y
-	maxShift, maxRise := 2.6, .40
-	maxFollow, minSpeedRatio := 450*time.Millisecond, .45
-	minSide := .29 * FrameWidth
-	samples := next.startFrames
-	var firstAppearance []byte
-	if short {
-		maxShift, maxRise, maxFollow = 2.1, .53, 550*time.Millisecond
-		if len(samples) < 3 {
-			samples = next.recentFrames
-		}
-		if len(samples) > 0 && samples[0].at.Equal(next.first) {
-			firstAppearance = samples[0].plate.appearance
-		} else if next.best.at.Equal(next.first) {
-			firstAppearance = next.best.appearance
-		}
-	}
-	if len(a.Number) == 4 {
-		// A full serial with strong independent reads can identify the same
-		// car slightly farther from the edge. Keep two later motion samples
-		// even if the detector missed the intervening frames.
-		if min(a.Confidence, b.Confidence) < .90 {
-			return false
-		}
-		minSide, maxFollow = .25*FrameWidth, 550*time.Millisecond
-		if len(samples) < 3 {
-			samples = next.recentFrames
-		}
-	}
-	if gap > 150*time.Millisecond {
-		// A dropped frame can hide the middle of a short pass. Keep the
-		// independent OCR checks on both sides and require a longer trajectory.
-		if min(a.Confidence, b.Confidence) < .90 {
-			return false
-		}
-		maxShift *= float64(gap) / float64(125*time.Millisecond)
-		maxRise, maxFollow, minSpeedRatio = .55, 800*time.Millisecond, .38
-	}
-	if math.Abs(side) < minSide || side*dx >= 0 || side*(nx-FrameWidth/2) < 0 ||
-		math.Abs(dx) < 1.5*w || math.Abs(dx) > maxShift*w || dy >= 0 || -dy > maxRise*h || nw/w < .80 || nw/w > 1.20 || nh/h < .68 || nh/h > 1.04 {
-		return false
-	}
-	// The following frames must continue moving inward in the same lane
-	// and at a speed consistent with the earlier, closer observation.
-	if len(samples) < 2 {
-		return false
-	}
-	first := 0
-	if samples[0].at.Equal(next.first) {
-		first++
-	}
-	if len(samples) < first+2 {
-		return false
-	}
-	f2, f3 := samples[first], samples[first+1]
-	x2, y2 := center(f2.plate.Box)
-	x3, y3 := center(f3.plate.Box)
-	dt := f3.at.Sub(next.first)
-	if !f2.at.After(next.first) || dt <= 0 || dt > maxFollow ||
-		(x2-nx)*dx <= 0 || (x3-x2)*dx <= 0 || y2 > ny+.10*h || y3 > y2+.15*h {
-		return false
-	}
-	stepRatio := math.Abs(x3-nx) * float64(gap) / float64(dt) / math.Abs(dx)
-	return stepRatio >= minSpeedRatio && stepRatio <= 1.15 &&
-		(!short || t.matchesShortInwardPass(next.firstBox, firstAppearance, f2.plate))
-}
-
-func (t *plateTrack) matchesShortInwardPass(firstBox [4]int, firstAppearance []byte, following EnginePlate) bool {
-	a, b, c := t.best.appearance, firstAppearance, following.appearance
-	number := t.best.reading.Number
-	if t.box[2] < 55 || firstBox[2] < 50 || len(a) != appearanceWidth*appearanceHeight ||
-		len(b) != len(a) || len(c) != len(a) || following.NumberScores[number] < .97 ||
-		following.SequenceNumber != number || following.Reading.Number != number || following.Verifier == nil || following.Verifier.Number != number {
-		return false
-	}
-	// A short serial can recur in the same place. Compare the body above the
-	// plate and a larger crop in each of two later frames.
-	return appearanceMatches(a, b, 7, 1, 34, 11, 14, 4, .90) &&
-		appearanceMatches(a, b, 5, 5, 37, 19, 11, 9, .79) &&
-		appearanceMatches(a, c, 7, 1, 34, 11, 14, 4, .85) &&
-		appearanceMatches(a, c, 5, 5, 37, 19, 11, 9, .74)
 }
