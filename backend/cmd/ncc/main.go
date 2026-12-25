@@ -231,8 +231,8 @@ func main() {
 			log.Fatal("APN_HELPER_OUTPUT_FAILED")
 		}
 		return
-	case "native-apn-route-recover":
-		if e := runNativeAPNRouteRecovery(); e != nil {
+	case "native-apn-route-recover", "native-apn-trial-route-recover":
+		if e := runNativeAPNRouteRecovery(*mode == "native-apn-trial-route-recover"); e != nil {
 			log.Fatal(e)
 		}
 		return
@@ -246,6 +246,11 @@ func main() {
 	case "native-apn-network-check":
 		if e := runNativeAPNNetworkCheck(); e != nil {
 			log.Fatal(e)
+		}
+		return
+	case "native-apn-field-ready":
+		if adapters.IssueAPNFieldReady() != nil {
+			log.Fatal("APN_FIELD_VALIDATION_FAILED")
 		}
 		return
 	case "native-apn-same-profile-trial":

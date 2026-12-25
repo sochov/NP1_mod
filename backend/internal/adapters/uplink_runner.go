@@ -260,6 +260,8 @@ func RunUplinkSupervisor(ctx context.Context) error {
 	var manualRetry time.Time
 	var nextProfileRefresh time.Time
 	var health uplinkWiFiHealth
+	var cm cellularManager
+	defer cm.stop()
 	var lease wifiDHCPManager
 	defer func() { lease.release(context.Background()) }()
 	for {
@@ -274,6 +276,9 @@ func RunUplinkSupervisor(ctx context.Context) error {
 			// Read the mode again inside the lock, alongside manual setup and PUT.
 			mode = uplinkMode()
 			status.Mode = mode
+			if mode == UplinkModeWiFi {
+				cm.stop()
+			}
 			on, stockErr := stockSTAOn()
 			use, useErr := readUplinkWiFiUse()
 			if stockErr == nil && useErr == nil {
@@ -364,6 +369,9 @@ func RunUplinkSupervisor(ctx context.Context) error {
 						action, reason, next = DecideUplink(in, state)
 					}
 				}
+				if action == UplinkOn {
+					cm.stop()
+				}
 				if action != UplinkNone {
 					if e := requestSTA(ctx, action == UplinkOn); e != nil {
 						status.Error = e.Error()
@@ -386,6 +394,7 @@ func RunUplinkSupervisor(ctx context.Context) error {
 						log.Printf("uplink: STA %s (%s)", action, reason)
 					}
 				}
+				cm.tick(ctx, wantsCellularCM(mode, on, setupActive, next), time.Now())
 				state = next
 				if err := config.Atomic(uplinkStateFile, state); err == nil && !setupActive && !use.Until.IsZero() && (!restoreOff || !on) {
 					_ = os.Remove(uplinkWiFiUseFile)
